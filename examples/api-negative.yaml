@@ -1,0 +1,34 @@
+# 模板：负向语义断言（后端契约）
+#
+# 思路：**期望被拒 ⇒ 零写入**，所以金额区间、长度上限、枚举合法性、唯一性
+# 这类"只能在服务端证明"的规则，用负向请求既安全又可重复。
+# 下面的路径/字段/文案都是占位示例，替换成你自己的接口即可。
+name: 接口-负向语义断言（后端契约）
+source: contract
+mutates: true
+cleanup:
+  # 仅适用于隔离测试夹具。替换为真实的恢复操作并验证初始状态。
+  - api: {method: POST, path: /api/v1/test-fixtures/reset-orders, expect_status: 200}
+verify_cleanup: {path: /api/v1/orders/1, expect_json: {amount: {equals_decimal: '1.00'}}}
+steps:
+  # 金额必须大于 0
+  - api:
+      method: PUT
+      path: /api/v1/orders/1
+      body: {amount: 0}
+      expect_status: 400
+      expect_body: "必须大于0"
+
+  # 必填字段为空
+  - api:
+      method: POST
+      path: /api/v1/orders
+      body: {code: ""}
+      expect_status: 400
+
+  # 枚举之外的值
+  - api:
+      method: PUT
+      path: /api/v1/orders/1
+      body: {status: "NOT_A_STATUS"}
+      expect_status: 400

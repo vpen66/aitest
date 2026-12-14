@@ -1,0 +1,34 @@
+# 离线示例，执行前替换为授权测试环境中的实际路由、查询条件和验收依据。
+version: 1
+feature: 订单查询
+site: qa
+revision: demo-1
+scenarios:
+  search:
+    source: 演示验收条件 ORDER-01
+    risk: high
+    min_level: 3
+    steps:
+      - goto: '#/orders'
+        wait_for: {text: 企业编号}
+      - fill: {企业编号: '1'}
+      - click: 查询
+        wait_for: {response: {method: GET, path_exact: /orders, status: 200}}
+        expect:
+          response:
+            method: GET
+            path_exact: /orders
+            query_equals: {enterprise_id: '1'}
+            json:
+              code: {equals: 0}
+              data: {length: 1, any: {enterprise_id: {equals: 1}}}
+          table: {query: 测试企业, matches: 1}
+  detail:
+    source: 演示验收条件 ORDER-02
+    depends_on: [search]
+    steps:
+      - open: {row: 测试企业, action: 查看}
+        expect: {layer: 订单详情, no_write: true}
+      - cancel
+pending:
+  - {name: 另一授权角色的详情权限, risk: high}

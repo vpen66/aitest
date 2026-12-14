@@ -1,0 +1,15 @@
+# 每个端点对应一个已经登录且使用独立 profile 的 Chrome。
+# guard 放当前账号或工作区的唯一可见值。vars 使用各自预置的隔离测试数据。
+workers:
+  - scope: purchase-test-a
+    endpoint: http://127.0.0.1:9223
+    match: https://app.example.test/
+    guard: {text: 当前测试工作区 purchase-test-a}
+    vars:
+      draft_path: /api/purchase/drafts/test-draft-a
+  - scope: purchase-test-b
+    endpoint: http://127.0.0.1:9224
+    match: https://app.example.test/
+    guard: {text: 当前测试工作区 purchase-test-b}
+    vars:
+      draft_path: /api/purchase/drafts/test-draft-b

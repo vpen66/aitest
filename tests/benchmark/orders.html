@@ -1,0 +1,51 @@
+<!doctype html><html lang="zh"><meta charset="utf-8"><title>aitest local orders</title>
+<style>body{max-width:650px;margin:60px auto;font:18px sans-serif}button,input{font:inherit;margin:6px;padding:8px}</style>
+<h1>订单草稿</h1>
+<label for="amount">金额</label><input id="amount" type="text" value="10">
+<div><button>保存</button><button>取消</button><button>查询</button><button>切换</button><button>快速查询</button></div>
+<p id="result">就绪</p>
+<script>
+const role = new URLSearchParams(location.search).get('role');
+if(role) document.body.append('role-'+role);
+const broken = new URLSearchParams(location.search).has('defects');
+const amount = document.querySelector('#amount'), result = document.querySelector('#result');
+const show = s => {result.textContent=s;};
+const action = location.hash.slice(1);
+let saved=10, count=0;
+async function save(){
+  if (!amount.value && !(broken && action==='required')) return show('金额必填');
+  if (+amount.value > (broken && action==='limit'?101:100)) return show('超过上限');
+  if (action==='persist') {
+    const response = await fetch('/record',{method:'PUT',body:JSON.stringify({amount:+amount.value, drop:broken})});
+    await response.json();
+  }
+  if (action==='business') {
+    const r=await (await fetch('/rejected')).json();
+    if (!broken && r.code) return show('业务拒绝');
+  }
+  saved=+amount.value;
+  if (broken && action==='duplicate' || count===0) count++;
+  show(`保存完成 记录${count}条 订单${broken && action==='wrong'?2:1} 金额${saved}`);
+}
+async function query(){
+  const q=broken && action==='filter'?10:1;
+  const row=await (await fetch('/orders?enterprise_id='+q)).json();
+  show(`企业${row.id}号 明细${row.amount}元 列表${broken && action==='list'?99:row.amount}元`);
+}
+function cancel(){
+  if(broken && action==='cancel')saved=+amount.value;
+  amount.value=saved;show('恢复金额'+saved);
+}
+function change(){
+  if (action==='isolation') return show('企业乙金额'+(broken?amount.value:20));
+  show('全部审核 人员'+(broken && action==='hidden'?'张三':'为空'));
+}
+function race(){
+  let active=2;
+  for(const n of [1,2]) setTimeout(()=>{
+    if(n===active||broken)show('最后结果'+n);
+    if(n===1) result.append(' 查询结束');
+  },n===1?100:15);
+}
+[...document.querySelectorAll('button')].forEach((b,i)=>b.onclick=[save,cancel,query,change,race][i]);
+</script></html>

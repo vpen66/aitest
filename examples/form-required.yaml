@@ -1,0 +1,24 @@
+# 模板：表单必填校验 + 列表筛选（只读回归）
+# 换成你自己的路由/列名/字段名即可；下面的路径与文案都是占位示例。
+name: 表单-必填校验-只读回归
+source: probe
+mutates: false
+steps:
+  - goto: "#/items"
+  - expect: {route: items, columns: [编号, 名称, 状态, 更新时间, 操作]}
+
+  # 筛选：不存在的编号 → 0 条，并确认查询参数真的带上了
+  - filter: {编号: "NOT-EXIST-001"}
+  - expect: {rows: 0}
+  - expect: {request: {method: GET, path: /api/v1/items, query: keyword}}
+
+  - click: 重置
+  - expect: {rows: 10}
+
+  # 编辑抽屉：备注必填；空提交应被前端拦住，且不发写请求
+  - open: {row: 示例记录, action: 编辑}
+  - expect: {field: {备注: {required: true}}}
+  - submit
+  - expect: {error: 请输入备注}
+  - expect: {no_write: true}
+  - cancel

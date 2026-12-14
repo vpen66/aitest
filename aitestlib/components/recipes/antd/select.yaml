@@ -1,0 +1,18 @@
+component: select
+library: antd
+family: combobox
+description: antd Select：点根展开，虚拟列表里按可见选项文案点选。
+match:
+  any_role: [combobox]
+  any_class: [ant-select]
+  any_role: [combobox]
+root:
+  closest: ".ant-select"
+steps:
+  - open: true
+  - expand: true
+  - pick: "{{option}}"
+verify:
+  value: "{{option}}"
+pitfalls:
+  - "选项在 .ant-select-dropdown（body 上），rc-select 的无障碍镜像也带 role=option，必须按可见性过滤"

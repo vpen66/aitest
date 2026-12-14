@@ -1,0 +1,19 @@
+component: time-picker
+library: element-plus
+family: picker
+description: Element Plus 时间选择：点输入框、直接输入 HH:mm、回车提交（由 aitest lab 草案确认而来）。
+match:
+  any_class: [el-date-editor--time]
+  any_role: [combobox]
+root:
+  closest: ".el-date-editor--time"
+steps:
+  - open: {click: input}
+  - type: "{{value}}"
+  - press: Enter
+  - close: true
+verify:
+  value: "{{value}}"
+pitfalls:
+  - "时间面板和日期面板共用 el-date-editor 类，靠 --time 修饰类区分"
+  - "value-format 不是 HH:mm 时按界面显示的格式给值"

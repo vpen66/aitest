@@ -1,0 +1,16 @@
+component: tree-select
+library: element-plus
+family: combobox
+description: Element Plus 树形下拉：展开折叠节点后按节点文案点选。
+match:
+  any_class: [el-tree-select]
+root:
+  closest: ".el-tree-select, .el-select"
+steps:
+  - open: true
+  - expand: true
+  - pick: "{{option}}"
+verify:
+  value: "{{option}}"
+pitfalls:
+  - "el-tree-select 不一定带独立类名，命中不到时会落到 select 配方（同样带 expand）"

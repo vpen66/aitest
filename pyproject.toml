@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "aitest"
+description = "让 agent 像人一样看页面、点页面的浏览器测试 CLI"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "websockets>=13",
+    "pyyaml>=6",
+    "Pillow>=9",
+]
+dynamic = ["version"]
+
+[project.urls]
+Repository = "https://github.com/vpen66/aitest"
+Issues = "https://github.com/vpen66/aitest/issues"
+Releases = "https://github.com/vpen66/aitest/releases"
+
+[project.optional-dependencies]
+schema = ["jsonschema>=4.18,<5"]
+
+[project.scripts]
+aitest = "aitestlib.cli:main"
+
+[tool.setuptools]
+packages = ["aitestlib", "aitestlib.components"]
+
+[tool.setuptools.package-data]
+"aitestlib.components" = ["recipes/*/*.yaml"]
+
+[tool.setuptools.data-files]
+"share/aitest" = ["SKILL.md"]
+"share/aitest/references" = ["references/*.md"]
+
+[tool.setuptools.dynamic]
+version = { attr = "aitestlib.__version__" }

@@ -1,0 +1,59 @@
+# 演示契约。用目标项目确认的需求、接口、页面文案和隔离测试草稿替换占位值。
+version: 1
+actions:
+  update-draft-amount:
+    parallel: true
+    mutates: true
+    worker_vars: [draft_path]
+    vars:
+      draft_path: /api/purchase/drafts/test-draft
+      api_base: https://api.example.test
+    steps:
+      - api:
+          method: PUT
+          base: ${api_base}
+          path: ${draft_path}
+          body: {amount: '{{amount}}'}
+          expect_status: '{{expected_status}}'
+      - api:
+          method: GET
+          base: ${api_base}
+          path: ${draft_path}
+          expect_status: 200
+          expect_body: '{{expected_amount}}'
+    cleanup:
+      - api:
+          method: PUT
+          base: ${api_base}
+          path: ${draft_path}
+          body: {amount: '1.00'}
+          expect_status: 200
+  draft-amount-message:
+    steps:
+      - goto: '#/purchase/drafts'
+      - open: {row: 专用测试草稿, action: 编辑}
+      - fill: {金额: '{{amount}}'}
+      - submit
+      - expect: {error: '{{message}}', no_write: true}
+      - cancel
+rules:
+  - id: purchase-draft-amount
+    name: 采购草稿金额必须大于零
+    source: 演示契约 PURCHASE-01
+    covers: [backend/purchase/*]
+    use: update-draft-amount
+    boundary:
+      param: amount
+      operator: '>'
+      threshold: '0.00'
+      step: '0.01'
+      reject: {expected_status: 400, expected_amount: '"amount":"1.00"'}
+      accept: {expected_status: 200, expected_amount: '"amount":"0.01"'}
+  - id: purchase-draft-amount-ui
+    name: 采购草稿金额边界提示
+    source: 演示契约 PURCHASE-01
+    covers: [frontend/purchase/*, backend/purchase/*]
+    use: draft-amount-message
+    cases:
+      - id: zero-message
+        with: {amount: '0.00', message: 金额必须大于零}

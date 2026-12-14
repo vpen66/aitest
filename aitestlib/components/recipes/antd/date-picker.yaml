@@ -1,0 +1,17 @@
+component: date-picker
+library: antd
+family: picker
+description: antd DatePicker：点输入框、直接输入 YYYY-MM-DD、回车提交。
+match:
+  any_class: [ant-picker]
+root:
+  closest: ".ant-picker"
+steps:
+  - open: {click: input}
+  - type: "{{value}}"
+  - press: Enter
+  - close: true
+verify:
+  value: "{{value}}"
+pitfalls:
+  - "输入框里的 2001-01-01 只是占位，没回车不会写进表单"

@@ -1,0 +1,18 @@
+component: date-picker
+library: element-plus
+family: picker
+description: Element Plus 日期选择：点输入框、直接输入日期、回车提交。
+match:
+  any_class: [el-date-editor]
+root:
+  closest: ".el-date-editor"
+steps:
+  - open: {click: input}
+  - type: "{{value}}"
+  - press: Enter
+  - close: true          # 提交后面板不一定自动收起，留着会挡住后续控件
+verify:
+  value: "{{value}}"
+pitfalls:
+  - "面板有动画，输入完必须回车才会写回 v-model"
+  - "value-format 不是 YYYY-MM-DD 时，按界面显示的格式给值"

@@ -1,0 +1,79 @@
+# ---- Python ----
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+dist/
+*.egg-info/
+.eggs/
+.venv/
+venv/
+env/
+
+# ---- 测试 / 类型检查缓存 ----
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# ---- aitest 运行产物 ----
+# pages.json、场景草稿、contract/probe 输出、截图
+.aitest/
+
+# ---- 会话临时产物 ----
+tmp/
+
+# ---- 本地环境 / 密钥 ----
+.env
+.env.*
+!.env.example
+credentials.json
+secrets.json
+*.secret.json
+*.local.yaml
+*.local.yml
+
+# ---- 私钥 / 证书 ----
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+id_rsa
+id_ed25519
+id_ecdsa
+
+# ---- 浏览器登录态 / 网络记录 ----
+*.har
+cookies.json
+storageState.json
+auth-state.json
+chrome-profile/
+chrome-profile-copy/
+
+# ---- 本地数据库 / 日志 ----
+*.sqlite
+*.sqlite3
+*.db
+*.sqlite-wal
+*.sqlite-shm
+*.db-wal
+*.db-shm
+*.log
+
+# ---- 编辑器 / IDE ----
+.idea/
+.vscode/
+*.iml
+*.swp
+*.swo
+*~
+
+# ---- macOS ----
+.DS_Store
+._*

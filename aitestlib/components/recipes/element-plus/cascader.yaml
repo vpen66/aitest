@@ -1,0 +1,17 @@
+component: cascader
+library: element-plus
+family: combobox
+description: Element Plus 级联选择：逐级点选，value 支持 "浙江/杭州" 多级路径。
+match:
+  any_class: [el-cascader]
+root:
+  closest: ".el-cascader"
+steps:
+  - open: true
+  - expand: true
+  - pick: "{{option}}"
+verify:
+  value: "{{option}}"
+pitfalls:
+  - "多级路径用 / 分隔，每级点完才渲染下一级"
+  - "最后一级点完面板自动收起，不需要再点确认"

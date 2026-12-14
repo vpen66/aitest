@@ -1,0 +1,11 @@
+#!/usr/bin/env python3
+"""aitest 入口。把本目录加入 sys.path 后调用 CLI。"""
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+
+from aitestlib.cli import main  # noqa: E402
+
+if __name__ == "__main__":
+    main()

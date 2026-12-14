@@ -1,0 +1,16 @@
+component: cascader
+library: antd
+family: combobox
+description: antd Cascader：逐级点选，value 支持 "浙江/杭州" 多级路径。
+match:
+  any_class: [ant-cascader]
+root:
+  closest: ".ant-cascader"
+steps:
+  - open: true
+  - expand: true
+  - pick: "{{option}}"
+verify:
+  value: "{{option}}"
+pitfalls:
+  - "antd 级联每级是一个 .ant-cascader-menu，选项是 .ant-cascader-menu-item"

@@ -1,0 +1,19 @@
+component: select
+library: element-plus
+family: combobox
+description: Element Plus 下拉选择：点组件根展开，按可见选项文案点选；树形下拉会先展开折叠节点。
+match:
+  any_role: [combobox]
+  any_class: [el-select]
+root:
+  closest: ".el-select"
+steps:
+  - open: true
+  - expand: true
+  - pick: "{{option}}"
+verify:
+  value: "{{option}}"
+pitfalls:
+  - "el-select__input 自己带 role=combobox，closest 必须优先取 .el-select 组件根"
+  - "选项浮层是 body 上的 .el-select__popper，不在 layer() 里"
+  - "选完后 placeholder 文案会变，二次按文案定位会漂到别的下拉"
