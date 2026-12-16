@@ -169,6 +169,22 @@ async def cmd_suggest(args):
 
 async def cmd_mcp(args):
     from .mcpsrv import serve
+    from .mcp_policy import Policy
+
+    workspace = None
+    try:
+        if args.blackbox_root:
+            from .blackbox import Workspace
+            from .web_semantics import http_origin
+            workspace = Workspace(args.blackbox_root)
+            if args.allow_js or args.policy == 'debug':
+                raise ValueError('黑盒会话禁止调试脚本')
+            if not args.auto_start_url or http_origin(args.auto_start_url) != workspace.origin:
+                raise ValueError('黑盒工作区需要与授权来源一致的 --auto-start-url')
+        policy = Policy('strict' if workspace else args.policy, args.allow_js)
+    except (OSError, KeyError, ValueError) as exc:
+        print(exc, file=sys.stderr)
+        return 2
 
     if args.auto_start_url:
         from .unattended import ManagedChrome
@@ -181,11 +197,11 @@ async def cmd_mcp(args):
             print(str(exc), file=sys.stderr)
             return 2
         try:
-            await serve(managed.open)
+            await serve(managed.open, policy=policy, site=args.site, workspace=workspace)
         finally:
             await managed.close()
         return 0
-    await serve(lambda: _open(args))
+    await serve(lambda: _open(args), policy=policy, site=args.site)
 
 
 async def cmd_inspect_component(args):

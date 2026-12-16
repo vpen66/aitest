@@ -11,7 +11,7 @@ from .navigation import _KEY_CODES
 
 
 ACTIONS = {'click', 'hover', 'fill', 'select', 'press', 'esc', 'submit', 'cancel', 'switch', 'radio', 'paginate',
-           'query_ui', 'check'}
+           'query_ui', 'check', 'goto'}
 ROLES = ('button', 'link', 'tab', 'menuitem', 'option', 'combobox', 'textbox', 'checkbox', 'radio', 'row', 'switch')
 
 
@@ -64,6 +64,9 @@ def prepare(actions, allow_writes):
             raise ValueError(f'第 {i} 步需要一个受支持的动作，可附 wait_for、expect 和 timeout')
         name = next(iter(item.keys() & ACTIONS))
         arg = item[name]
+        if name == 'goto' and (not isinstance(arg, str) or not arg.strip() or not arg.startswith('#/')
+                               or not isinstance(item.get('wait_for'), dict) or not item['wait_for'].get('route')):
+            raise ValueError('短计划 goto 仅支持站内哈希路由，示例 {"goto":"#/orders","wait_for":{"route":"#/orders"}}。其他导航使用 act 的 text')
         if name == 'submit' and not allow_writes:
             raise ValueError('submit 需明确 allow_writes=true。需清理时请用 run_scenario')
         if name in ('click', 'hover'):
@@ -94,6 +97,12 @@ def prepare(actions, allow_writes):
             if key in item:
                 if not isinstance(item[key], dict) or not item[key]:
                     raise ValueError(f'第 {i} 步 {key} 需要非空条件对象')
+                response = item[key].get('response')
+                if isinstance(response, dict) and 'error' in response:
+                    if 'error' in item[key] and item[key]['error'] != response['error']:
+                        raise ValueError('response.error 和同级 error 文案冲突')
+                    item = {**item, key:{**item[key], 'error':response['error'],
+                                         'response':{k:v for k,v in response.items() if k != 'error'}}}
                 _condition_keys(item[key])
                 error_texts(item[key])
         timeout = item.get('timeout', 3)
@@ -103,7 +112,7 @@ def prepare(actions, allow_writes):
         if any(400 <= r.get('status', 0) < 500 for r in responses):
             if (len(responses) != 1 or not responses[0].get('method', '').strip()
                     or not any(error_texts(item.get(k, {})) for k in ('wait_for', 'expect'))):
-                raise ValueError('预期 4xx 需要本步唯一 response 条件、method、status 和 error 文案')
+                raise ValueError('预期 4xx 需要唯一请求和页面提示，例如 {"wait_for":{"response":{"method":"PUT","path_exact":"/validate","status":400},"error":"金额无效"}}')
         if name in ('fill', 'select'):
             # 按输入顺序逐字段执行，每个字段都受异常保护，组尾才检查整组条件。
             for index, (label, value) in enumerate(arg.items(), 1):

@@ -396,7 +396,14 @@ class Engine(InputControls, SelectControls, Navigation):
         return [r for r in self.since(mark) if r["method"] not in ("GET", "OPTIONS", "HEAD")]
 
     def network(self, mark: int = 0, *, method: str = "", path: str = "",
-                status: int | None = None, limit: int = 12) -> list[dict]:
+                status: int | None = None, limit: int = 12, fields=None, origin=None, request_id=None, view=None):
+        from .web_semantics import http_origin
+        if view not in (None, 'schema', 'fields', 'summary') or view == 'summary' and fields is not None:
+            raise ValueError('network.view 支持 summary、schema 或 fields。summary 不接受 fields')
+        if fields is not None or view in ('schema','fields'):
+            from .network_fields import response_fields
+            return response_fields(self.requests[mark:], method=method or 'GET', path=path, fields=fields, view=view,
+                                   status=200 if status is None else status, origin=origin, request_id=request_id)
         if type(limit) is not int or not 1 <= limit <= 50:
             raise ValueError("network 的 limit 范围为 1–50")
         records = []
@@ -406,7 +413,10 @@ class Engine(InputControls, SelectControls, Navigation):
                 continue
             if (method and request["method"] != method.upper()) or (status is not None and request.get("status") != status):
                 continue
+            if (origin and http_origin(request['url']) != origin) or (request_id and request.get('id') != request_id):
+                continue
             records.append({"method": request["method"], "path": parsed.path, "status": request.get("status"),
+                            'request_id': request.get('id'), 'origin': http_origin(request['url']),
                             "ms": request.get("ms"), "finished": bool(request.get("finished")),
                             "error": request.get("network_error")})
             if len(records) == limit:

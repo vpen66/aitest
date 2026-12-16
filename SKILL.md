@@ -5,10 +5,20 @@ description: 用 aitest 在授权的真实浏览器中测试页面、表单、�
 
 # aitest
 
-从被测项目根目录运行 CLI，MCP 文件参数传绝对路径。复用已授权浏览器和已有流程。多站点按 `--site` 分目录，先核对页面 origin、账号、角色和测试数据。宿主不可访问调试端口时，保留原连接参数处理授权问题。
+## 先确定授权范围
+
+用户指定黑盒测试时，即使当前目录有源码，也只使用明确授权的需求、接口契约、历史测试材料和 aitest MCP。不读业务或 aitest 实现源码，不查 Git、数据库和浏览器存储，不启动 Shell、外部 CDP 或子代理。遇到工具疑问用 `tool_help`，连接问题用 `browser_status`、`browser_reconnect`。遇到无法核对的条件，记录为未验证。若已读取实现，报告中披露混合测试范围。白盒分析需另有授权。
+
+
+普通 CLI 从项目根目录运行。黑盒工作区使用 `blackbox_files` 的相对路径，专用模式只调用 `tool_help` 所列工具。复用已授权浏览器和已有流程。多站点按 `--site` 分目录，先核对页面 origin、账号、角色和测试数据。宿主不可访问调试端口时，保留原连接参数处理授权问题。
 
 ## 先选择最短路径
 
+- 未知响应结构先传 `network {"path":"/orders","view":"schema"}`，按返回路径和请求编号核对字段。多阶段流程用 `run_flow`，传命名 stages，每段包括 actions 和可选 evidence。
+
+- MCP 默认禁用原始 JS。先看 `live_state` 的 `regression`。收到 401/403 时核对账号权限，禁止读取或切换浏览器存储中的凭据。通过获授权的页面触发请求，再用 `network {"path":"/orders","status":200,"fields":["data.amount"]}` 查已有证据。按 `request_id` 和 `ts` 核对本次请求，历史成功不能覆盖本次失败。
+- 用 `query_ui {"selector":"h1","include":["text","styles","bounds","attributes"]}` 读取可见内容和计算样式。只在需要兼容已有命令脚本时用 `batch`。被策略拒绝时按提示改用专用工具，不通过其他执行入口重试脚本。
+- 临时数据通过 `run_scenario` 的 `test_data` 声明授权、非敏感别名和恢复方式。预先确认清理与回查，检查 `metrics.test_data`。停用后仍有残留，需在报告中注明。
 - 复测前用 `regression_check` 核对 `folder`、`site`、`feature` 和 `case_ids`。手写报告用 `reports` 传目录内相对路径。逐项核对 `missing`、`manual_review` 和 `unreadable`，不要把没有复测的旧缺陷标成已修复。
 - 已获授权且可安全修改的文本字段，优先一次调用 `field_validation` 测完整组边界。检查每项 `input_matched`、`ok`、`restore` 和 `writes`。自动保存、提交和跨页面验证需按写场景安排回查、清理。
 - 无人值守可预先配置 `mcp-serve --auto-start-url <授权网址>` 或 `chrome --headless`。遇到 `render_blocked` 先检查动画、遮挡及环境，保留未测项，禁止直接重放写操作。

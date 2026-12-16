@@ -14,9 +14,31 @@ READ = r'''(label => {
   const item = c.closest('.ant-form-item,.el-form-item,.form-group') || c.parentElement;
   const error = item.querySelector('.ant-form-item-explain-error,.el-form-item__error') || a.refs(c,'aria-errormessage')[0];
   const message = (error && a.rendered(error) ? a.txt(error) : '') || c.validationMessage || '';
-  return {value:c.value, invalid:!!message || c.matches(':invalid,[aria-invalid=true]') || item.matches('.is-error,.ant-form-item-has-error'),
+  return {value:c.value, maxLength:c.maxLength, invalid:!!message || c.matches(':invalid,[aria-invalid=true]') || item.matches('.is-error,.ant-form-item-has-error'),
           error:message.slice(0,160), identity:[location.href,performance.timeOrigin,a.layerTitle(),c.id,c.name]};
 })'''
+
+
+def classify(value, previous, state):
+    actual = state['value']
+    if actual == value:
+        return 'validation_error' if state['invalid'] else 'accepted'
+    # 连续输入 30 个 A 和 31 个 A 时，原生长度限制可使两次结果相同。
+    # HTML maxlength 以 UTF-16 码元计数。
+    cap = state.get('maxLength', -1)
+    if (isinstance(cap, int) and cap >= 0 and value.startswith(actual)
+            and len(actual.encode('utf-16-le')) == 2 * cap < len(value.encode('utf-16-le'))):
+        return 'truncated'
+    if actual == previous:
+        return 'unchanged'
+    if not actual:
+        return 'rejected'
+    if value.startswith(actual) and len(actual) < len(value):
+        return 'truncated'
+    if actual == value.strip() or actual.casefold() == value.casefold() or (
+            actual.replace(' ', '').replace(',', '') == value.replace(' ', '').replace(',', '')):
+        return 'formatted'
+    return 'transformed'
 
 
 def expand(cases):
@@ -25,7 +47,8 @@ def expand(cases):
     result = []
     for index, case in enumerate(cases, 1):
         if (not isinstance(case, dict) or case.keys() - {'value','length','expect','error'}
-                or ('value' in case) == ('length' in case) or case.get('expect') not in ('required','invalid','valid')):
+                or ('value' in case) == ('length' in case) or case.get('expect') not in
+                ('required','invalid','valid','truncated','formatted','rejected','unchanged')):
             raise ValueError(f'第 {index} 项示例 {{"length":31,"expect":"invalid","error":"超长"}}')
         if 'length' in case:
             if type(case['length']) is not int or not 0 <= case['length'] <= 4096:
@@ -88,12 +111,15 @@ async def field_validation(eng, field, cases, restore=True, settle_ms=300, stop=
             if stop and stop.is_set():
                 reason = 'cancelled'
                 break
-            await read()
+            previous = (await read())['value']
             dirty = True
             state = await apply(value)
             matched = state['value'] == value
-            ok = matched and state['invalid'] == (expect != 'valid') and (not error or error in state['error'])
+            outcome = classify(value, previous, state)
+            wanted = {'valid':'accepted','invalid':'validation_error','required':'validation_error'}.get(expect, expect)
+            ok = outcome == wanted and (not error or error in state['error'])
             rows.append({'index':index, 'length':len(value), 'expect':expect, 'invalid':state['invalid'],
+                         'classification':outcome, 'actual_length':len(state['value']), 'maxlength':state.get('maxLength'),
                          'input_matched':matched, 'error':state['error'], 'ok':ok})
     except RuntimeError as exc:
         reason = str(exc)[:180]

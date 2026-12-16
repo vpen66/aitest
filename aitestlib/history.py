@@ -1,6 +1,7 @@
 """明确加载知识文件，按项目和修订版隔离业务规则。历史失败只提供候选。"""
 
 import json
+import re
 from pathlib import Path
 from statistics import median
 
@@ -97,7 +98,6 @@ def learn(report):
 
 def regression_check(folder, site, feature, case_ids=(), reports=()):
     """同一站点和功能按稳定用例 ID 追踪，手写报告只作提示。"""
-    import re
 
     if not all(isinstance(key, str) and key.strip() for key in (folder, site, feature)):
         raise ValueError('需要报告根目录 folder、site 和 feature')
@@ -107,16 +107,30 @@ def regression_check(folder, site, feature, case_ids=(), reports=()):
     root = Path(folder).resolve()
     if not root.is_dir():
         raise ValueError('报告根目录不存在')
-    runs, issues, warnings, manual = [], {}, [], {}
+    warnings = []
+    runs = [run for run in _reports(root, site, warnings) if run.get('feature') == feature]
+    issues = _unresolved(runs)
+    manual = _manual(root, reports, warnings)
+    return {'runs':len(runs), 'unresolved':list(issues.values()), 'missing':[k for k in issues if k not in case_ids],
+            'manual_review':list(manual.values()), 'unreadable':warnings}
+
+
+def _reports(root, site, warnings):
     for file in root.glob('*/quality.json'):
+        if root not in file.resolve().parents:
+            continue
         try:
             run = json.loads(file.read_text(encoding='utf-8'))
             if not isinstance(run, dict) or not isinstance(run.get('cases'), list):
                 raise ValueError('缺少 cases')
-            if run.get('site') == site and run.get('feature') == feature:
-                runs.append(run)
+            if run.get('site') == site:
+                yield run
         except (OSError, ValueError):
-            warnings.append(str(file))
+            warnings.append(str(file.relative_to(root)))
+
+
+def _unresolved(runs):
+    issues = {}
     for run in sorted(runs, key=lambda r: (str(r.get('run_id', ''))[:15], r.get('started_ns', 0))):
         for row in run['cases']:
             if not isinstance(row, dict) or not isinstance(row.get('id'), str):
@@ -127,6 +141,11 @@ def regression_check(folder, site, feature, case_ids=(), reports=()):
                                'source_run':run.get('run_id')}
             elif row.get('status') == 'passed':
                 issues.pop(key, None)
+    return issues
+
+
+def _manual(root, reports, warnings):
+    manual = {}
     for name in reports:
         file = (root / name).resolve()
         if root not in file.parents or file.suffix != '.md':
@@ -137,16 +156,55 @@ def regression_check(folder, site, feature, case_ids=(), reports=()):
             warnings.append(str(file.relative_to(root)))
             continue
         for line in lines:
-            heading = re.match(r'^#{2,6}\s+(D\d+)\s+(.+)', line)
+            heading = re.match(r'^#{2,6}\s+((?:D|FT-)\d+)\s+(.+)', line)
             cells = [s.strip() for s in line.strip('|').split('|')]
             if heading:
                 key, title = heading.groups()
-            elif len(cells) >= 3 and re.fullmatch(r'D\d+', cells[0]):
+            elif len(cells) >= 3 and re.fullmatch(r'(?:D|FT-)\d+', cells[0]):
                 key, title = cells[0], cells[2]
             else:
                 continue
             source = str(file.relative_to(root))
             if heading or (source, key) not in manual:
                 manual[source, key] = {'report':source, 'ref':key, 'title':title[:150]}
-    return {'runs':len(runs), 'unresolved':list(issues.values()), 'missing':[k for k in issues if k not in case_ids],
-            'manual_review':list(manual.values()), 'unreadable':warnings}
+    return manual
+
+
+def startup_review(origin, site=None, project='.'):
+    """首次接管时仅载入已与当前 origin 绑定的回归记录。"""
+    from .paths import resolve, site_table, load_config, origin_of
+
+    if not origin_of(origin):
+        return {}
+    selected = resolve(project, site=site, origin=origin)
+    config = site_table(load_config(project)).get(selected.name, {})
+    folder = selected.root / 'reports'
+    if not folder.is_dir():
+        return {}
+    bound = selected.name and isinstance(config, dict) and origin_of(config.get('origin')) == origin
+    folder = folder.resolve()
+    groups, manual, warnings = {}, [], []
+    for report in _reports(folder, selected.name if bound else origin, warnings):
+        feature = report.get('feature')
+        if isinstance(feature, str) and feature:
+            groups.setdefault(feature, []).append(report)
+    # 手写报告只有在显式绑定的站点目录或报告头声明了当前来源时才可引入。
+    for file in sorted(folder.glob('*/report.md'), reverse=True)[:20]:
+        if folder.resolve() not in file.resolve().parents:
+            continue
+        try:
+            with file.open(encoding='utf-8') as stream:
+                head = stream.read(1024)
+            pages = re.findall(r'(?im)^\s*[-*]?\s*(?:页面|站点|page|origin)\s*[：:]\s*[`<]?(https?://[^\s`<>，）]+)', head)
+            origins = {origin_of(url) for url in pages or re.findall(r'https?://[^\s`<>，）]+', head)}
+            if (not origins and bound) or origins == {origin}:
+                manual.append(str(file.relative_to(folder)))
+        except (OSError, ValueError):
+            warnings.append(file.parent.name)
+    issues = [{'feature': feature, **item} for feature, runs in groups.items()
+              for item in _unresolved(runs).values()]
+    notes = list(_manual(folder, manual, warnings).values())
+    if not (issues or notes or warnings):
+        return {}
+    return {'unresolved':issues[:20], 'manual_review':notes[:20], 'unreadable':warnings[:10],
+            'more':len(issues)>20 or len(notes)>20 or len(warnings)>10}

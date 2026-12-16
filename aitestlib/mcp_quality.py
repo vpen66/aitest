@@ -66,6 +66,7 @@ class QualitySession:
         self.lengths, self.pauses = Counter(), Counter()
         self.completed_steps = self.completed_plans = 0
         self.images = Counter(full=0, cropped=0, semantic=0, unchanged=0, base64_bytes=0, full_base64_bytes=0)
+        self.frame_reasons, self.region_reasons, self.outcomes = Counter(), Counter(), Counter()
         self.fields = Counter(groups=0, total=0, executed=0, passed=0, restored=0)
         self.first_call = self.idle_since = None
         self.active_calls = self.idle_seconds = 0
@@ -114,6 +115,7 @@ class QualitySession:
         self.images['full_base64_bytes'] += original
 
     def field_result(self, result):
+        self.outcomes.update(r['classification'] for r in result['cases'])
         self.fields.update(groups=1, total=result['total'], executed=len(result['cases']),
                            passed=result['passed'], restored=int(result['restore']=='verified'))
 
@@ -133,14 +135,15 @@ class QualitySession:
                        'cdp_by_method_ms': {k: round(v * 1000, 1) for k, v in self.cdp_seconds.items()},
                        'action_ms': self.action_ms, 'check_ms': self.check_ms},
             'cursor_resets': self.cursor_resets,
-            'field_validation': dict(self.fields),
+            'field_validation': {**self.fields, 'outcomes':dict(self.outcomes)},
             'js': {'batches': self.js_batches, 'commands': self.js_commands,
                    'batch_pct': round(100 * self.js_batches / batches, 2) if batches else 0},
             'plans': {'count': plans, 'lengths': dict(self.lengths), 'steps': steps,
                       'average_length': round(steps / plans, 2) if plans else 0,
                       'completed': self.completed_plans, 'completed_steps': self.completed_steps,
                       'pause_reasons': dict(self.pauses)},
-            'vision': {**self.images, 'saved_base64_bytes': self.images['full_base64_bytes'] - self.images['base64_bytes'],
+            'vision': {**self.images, 'reasons':dict(self.frame_reasons), 'semantic_reasons':dict(self.region_reasons),
+                       'saved_base64_bytes': self.images['full_base64_bytes'] - self.images['base64_bytes'],
                        'return_pct': round(100 * self.images['base64_bytes'] / max(sum(self.sizes.values()), 1), 2)},
         }
 

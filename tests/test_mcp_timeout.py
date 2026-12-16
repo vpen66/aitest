@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 
 from aitestlib.cdp import CDPError, Conn
 from aitestlib.mcpsrv import Server, ToolFailure
+from aitestlib.mcp_policy import Policy
 
 
 class BrowserStub:
@@ -46,7 +47,7 @@ class BrowserStub:
 class MCPTimeoutTest(unittest.IsolatedAsyncioTestCase):
     async def test_timeout_returns_batch_progress_and_releases_page(self):
         browser = BrowserStub()
-        server = Server(AsyncMock(return_value=browser))
+        server = Server(AsyncMock(return_value=browser), policy=Policy('debug'))
         with self.assertRaisesRegex(ToolFailure, r"(?s)started.*第 3 行 `wait`"):
             await server.call("batch", {"script": "js started\n# note\nwait 60\njs skipped", "timeout_seconds": 1})
         self.assertEqual(browser.eval_calls, ["started"])
@@ -74,7 +75,7 @@ class MCPTimeoutTest(unittest.IsolatedAsyncioTestCase):
                             "  - api: {method: GET, path: /skip}\n"
                             "cleanup:\n  - api: {method: GET, path: /cleanup}\n", encoding="utf-8")
             with self.assertRaisesRegex(ToolFailure, r"第 1 行 `files`.*清理"):
-                await server.call("batch", {"script": f"files {path}\njs skipped", "timeout_seconds": 1})
+                await server.call("batch", {"script": f"files {path}\ndump", "timeout_seconds": 1})
             await server.close()
         browser.api.assert_awaited_once_with("GET", "/cleanup", None, None)
         self.assertEqual(browser.eval_calls, [])
@@ -101,7 +102,8 @@ class MCPStdioTest(unittest.IsolatedAsyncioTestCase):
         child = ("import sys, asyncio; sys.path.insert(0, 'tests'); "
                  "from test_mcp_timeout import BrowserStub; from aitestlib.mcpsrv import serve; "
                  "from unittest.mock import AsyncMock; "
-                 "asyncio.run(serve(AsyncMock(return_value=BrowserStub())))")
+                 "from aitestlib.mcp_policy import Policy; "
+                 "asyncio.run(serve(AsyncMock(return_value=BrowserStub()),policy=Policy('debug')))")
         proc = await asyncio.create_subprocess_exec(sys.executable, "-c", child, cwd=root,
                                                    stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE)
 

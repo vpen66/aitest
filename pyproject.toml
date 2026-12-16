@@ -29,6 +29,7 @@ aitest = "aitestlib.cli:main"
 packages = ["aitestlib", "aitestlib.components"]
 
 [tool.setuptools.package-data]
+aitestlib = ["blackbox_skill.md"]
 "aitestlib.components" = ["recipes/*/*.yaml"]
 
 [tool.setuptools.data-files]

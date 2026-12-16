@@ -125,6 +125,13 @@ async def probe(cli, target, env, origin, folder):
         diff = await call("inspect_feature", since=current["snapshot_id"])
         assert diff["changes"]["controls"] == {}
         await call("verify_persistence", path="/record", base=origin, expect_json={"amount": {"equals": 10}})
+        tracked = await call('run_scenario', test_data={'alias':'order-probe','authorized':True,'recovery':'restore'},
+                             scenario={'mutates':True, 'steps':[{'api':{'method':'PUT','path':'/record','base':origin,
+                                       'body':{'amount':17},'expect_status':200}},
+                                       {'verify_persistence':{'path':'/record','base':origin,'expect_json':{'amount':{'equals':17}}}}],
+                                       'cleanup':[{'api':{'method':'PUT','path':'/record','base':origin,'body':{'amount':10}}}],
+                                       'verify_cleanup':{'path':'/record','base':origin,'expect_json':{'amount':{'equals':10}}}})
+        assert 'verified' in tracked, tracked
         plan = {
             "scenarios": {"example": {"source": "MCP", "steps": [{"expect": "不存在的文案", "timeout": 0.1}]}}
         }
@@ -135,6 +142,7 @@ async def probe(cli, target, env, origin, folder):
         assert (await call("get_evidence"))["example"][0]["shot"]
         assert "查询" in await call("page_state")
         metrics = await call('metrics')
+        assert metrics['test_data'][-1]['status']=='verified' and not metrics['test_data'][-1]['residual']
         assert metrics['plans']['pause_reasons'] == {'validation_error': 1}, metrics
         assert metrics['vision']['cropped'] == 1 and metrics['vision']['saved_base64_bytes'] > 0, metrics
         assert metrics['timing']['cdp_calls'] > 0 and metrics['cursor_resets'] == 0, metrics

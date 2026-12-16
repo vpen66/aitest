@@ -13,11 +13,13 @@ REGION = r'''(() => {
   const error = visible(layer || document, '.ant-form-item-explain-error,.el-form-item__error,[aria-invalid=true],.el-message--error,.ant-message-error');
   const panel = layer && (visible(layer, '.ant-drawer-content-wrapper,.ant-modal-content,.el-dialog,.el-drawer') || layer);
   const el = popup || error?.closest('.ant-form-item,.el-form-item,.form-group') || error || panel;
-  if (!el || A.animating(el)) return null;
+  if (!el) return {reason:'no_target'};
+  if (A.animating(el)) return {reason:'animating'};
   const r = el.getBoundingClientRect();
   const x = Math.max(0,r.left-16), y = Math.max(0,r.top-16);
   const right = Math.min(innerWidth,r.right+16), bottom = Math.min(innerHeight,r.bottom+16);
-  if (right-x < 30 || bottom-y < 24 || !el.contains(document.elementFromPoint((x+right)/2,(y+bottom)/2))) return null;
+  if (right-x < 30 || bottom-y < 24) return {reason:'outside_viewport'};
+  if (!el.contains(document.elementFromPoint((x+right)/2,(y+bottom)/2))) return {reason:'obscured'};
   return {kind:popup?'options':error?'validation':'layer', box:[x/innerWidth,y/innerHeight,right/innerWidth,bottom/innerHeight]};
 })()'''
 
@@ -145,21 +147,28 @@ class Vision:
         box = self.box if crop is True else self.unseen_box or self.box
         width, height = self.previous[0]
         source = 'pixels'
-        if auto and region and self.last_seen is not None:
+        region_reason = (region or {}).get('reason', 'no_target')
+        if auto and region and 'box' in region and self.last_seen is not None:
             x, y, r, b = region['box']
             if 0 <= x < r <= 1 and 0 <= y < b <= 1 and (r-x)*(b-y) < .75:
                 box = round(x*width), round(y*height), round(r*width), round(b*height)
                 source = region['kind']
+                region_reason = 'selected'
+            else:
+                region_reason = 'region_too_large'
         area = (box[2] - box[0]) * (box[3] - box[1])
         if crop is None:
             crop = self.last_seen is not None and area < width * height * .75
         crop = crop and area < width * height
+        reason = ('first_frame' if auto and self.last_seen is None else 'requested_full' if not auto and not crop
+                  else 'cropped' if crop else 'change_too_large')
         data = self.image(crop, box)
         if auto and crop and len(data) >= len(self.frame):
             data, crop = self.frame, False
+            reason = 'no_byte_savings'
         self.last_seen = self.count
         self.last_region = {'frame': self.count, 'size': [width, height],
-                            'source': source if crop else 'full',
+                            'source': source if crop else 'full', 'reason':reason, 'semantic_reason':region_reason,
                             'box': list(box) if crop else [0, 0, width, height],
                             'layer': self.live.state.get('layer', ''), 'route': self.live.state.get('route', '')}
         self.unseen_box = None

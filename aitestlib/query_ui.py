@@ -2,9 +2,10 @@
 import json
 
 
-SECTIONS = ('fields', 'values', 'buttons', 'validation', 'dialogs', 'tabs', 'loading', 'options')
+DETAILS = ('styles', 'bounds', 'attributes', 'text')
+SECTIONS = ('fields', 'values', 'buttons', 'validation', 'dialogs', 'tabs', 'loading', 'options', *DETAILS)
 
-QUERY = r'''(({scope, include, query, limit}) => {
+QUERY = r'''(({scope, include, query, limit, selector}) => {
   const A = window.__ait, layer = A.layer();
   const root = scope === 'page' ? document : layer || (scope === 'active' ? document : null);
   const out = {scope: root === document ? 'page' : 'layer', truncated: []};
@@ -24,6 +25,30 @@ QUERY = r'''(({scope, include, query, limit}) => {
       rows.push(row);
     }
   };
+  if (['styles','bounds','attributes','text'].some(wants)) {
+    const nodes = visible(root, selector || 'button,label,h1,h2,h3,p,td,th,[role=button],[role=tab],[role=heading],input,textarea,select');
+    collect('elements', nodes, e => {
+      const control = e.matches('input,textarea,select,[contenteditable=true]');
+      const title = control ? (e.getAttribute('aria-label') || e.placeholder || e.name || e.id || '') : name(e);
+      const mask = sensitive.test([title,e.id,e.name,e.autocomplete].join(' '));
+      const row = {tag:e.localName, name:mask?'[redacted]':title.slice(0,100)};
+      if (wants('text') && !control) row.text = mask ? '[redacted]' : (e.innerText||'').trim().slice(0,300);
+      if (wants('bounds')) {
+        const r = e.getBoundingClientRect();
+        row.bounds = {x:r.x,y:r.y,width:r.width,height:r.height,scrollWidth:e.scrollWidth,scrollHeight:e.scrollHeight};
+      }
+      if (wants('styles')) {
+        const style = e.ownerDocument.defaultView.getComputedStyle(e);
+        row.styles = Object.fromEntries(['display','position','visibility','opacity','fontSize','fontWeight','lineHeight',
+          'color','backgroundColor','borderRadius','padding','margin','gap','textAlign','whiteSpace','overflow','zIndex',
+          'pointerEvents','cursor','objectFit','flexDirection','alignItems','justifyContent'].map(k=>[k,style[k]]));
+      }
+      if (wants('attributes')) row.attributes = Object.fromEntries(['role','type','disabled','required','readonly',
+        'maxlength','minlength','min','max','aria-expanded','aria-disabled','aria-selected','aria-invalid','aria-checked',
+        'aria-required','hidden','tabindex'].filter(k=>e.hasAttribute(k)).map(k=>[k,e.getAttribute(k).slice(0,80)]));
+      return row;
+    });
+  }
   if (wants('fields') || wants('values')) {
     const controls = visible(root, 'input:not([type=hidden],[type=button],[type=submit],[type=reset]),select,textarea,[role=combobox],[role=switch],[contenteditable=true]');
     collect('fields', controls.filter(e => !e.matches('[role=combobox]:not(input,select):has(input)')), e => {
@@ -65,16 +90,19 @@ QUERY = r'''(({scope, include, query, limit}) => {
 })'''
 
 
-def query_options(scope='active', include=None, query='', limit=24):
+def query_options(scope='active', include=None, query='', limit=24, selector=None):
     if scope not in ('active', 'layer', 'page') or not isinstance(query, str):
         raise ValueError('scope 支持 active、layer、page，query 需要文本')
     if include is None:
-        include = [s for s in SECTIONS if s not in ('values', 'options')]
+        include = ['text','bounds'] if selector else [s for s in SECTIONS if s not in ('values', 'options', *DETAILS)]
     if not isinstance(include, list) or not include or any(s not in SECTIONS for s in include):
         raise ValueError(f'include 需要非空数组，支持 {SECTIONS}')
     if type(limit) is not int or not 1 <= limit <= 50:
         raise ValueError('limit 需要 1–50 的整数')
-    return dict(scope=scope, include=include, query=query, limit=limit)
+    if selector is not None and (not isinstance(selector,str) or not selector.strip() or len(selector)>300
+                                 or not set(include).intersection(DETAILS)):
+        raise ValueError('selector 仅定位 elements，include 请包含 styles、bounds、attributes 或 text')
+    return dict(scope=scope, include=include, query=query, limit=limit, selector=selector)
 
 
 async def query_ui(eng, **args):

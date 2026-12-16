@@ -192,7 +192,19 @@ def build_parser():
     sug.add_argument("--allow-irreversible", action="store_true")
     sug.set_defaults(func=cmd_suggest)
 
+    from . import blackbox, dsh_audit
+    audit = sub.add_parser('audit-dsh', help='只读审计指定 DSH 会话，输出工具使用与越界线索')
+    audit.add_argument('session', type=Path, help='session.v4.jsonl.zstd 或 JSONL')
+    audit.set_defaults(func=dsh_audit.command)
+    workspace = sub.add_parser('blackbox-init', help='生成独立黑盒工作区、Skill 和 DSH 配置')
+    workspace.add_argument('directory', type=Path)
+    workspace.add_argument('--url', required=True)
+    workspace.set_defaults(func=blackbox.command)
+
     m = sub.add_parser("mcp-serve", help="以 MCP server 方式运行（stdio）")
+    m.add_argument('--blackbox-root', type=Path, help='仅开放黑盒工具和指定工作区')
+    m.add_argument('--policy', choices=['standard','strict','debug'], default=os.getenv('AITEST_MCP_POLICY','standard'))
+    m.add_argument('--allow-js', action='store_true', help='显式允许 standard 模式运行原始 JS')
     m.add_argument('--auto-start-url', default=os.environ.get('AITEST_AUTO_START_URL'),
                    help='首次操作自动启动独立无头浏览器，退出 MCP 时回收。仅限授权测试 URL')
     m.set_defaults(func=cmd_mcp)

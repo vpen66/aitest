@@ -13,7 +13,12 @@ from typing import Awaitable, Callable
 
 from . import __version__ as VERSION
 from . import mcp_quality
+from .mcp_policy import Policy, PolicyError, current
+from .data_ledger import DataLedger
+from .history import startup_review
 from .mcp_schema import BATCH_TIMEOUT, INSTRUCTIONS, TOOLS as BASE_TOOLS
+from .mcp_schema import BLACKBOX_FILES, help_for
+from . import blackbox, session_tools
 from .engine import Engine
 from .cdp import CDPUnavailable
 from .fixtures import fixture_image
@@ -45,7 +50,16 @@ TOOLS = BASE_TOOLS + mcp_quality.TOOLS
 
 
 class Server:
-    def __init__(self, open_browser: Callable[[], Awaitable[Engine]]):
+    def __init__(self, open_browser: Callable[[], Awaitable[Engine]], *, policy=None, site=None, workspace=None):
+        self.workspace = workspace
+        self.tools = ([t for t in TOOLS if t['name'] in blackbox.TOOLS] + [BLACKBOX_FILES]) if workspace else TOOLS
+        self.flow_count = 0
+        self.policy = Policy('strict') if workspace else policy or Policy()
+        self.ledger = DataLedger(site)
+        self.reviewed = set()
+        self.retry_after = 0.0
+        self.blocked = 0
+        self.js_started = 0
         self.open_browser = open_browser
         self.engine: Engine | None = None
         self.quality = mcp_quality.QualitySession()
@@ -57,6 +71,8 @@ class Server:
     async def eng(self) -> Engine:
         if self.engine is not None and self.engine.conn is not None and not self.engine.conn.closed:
             return self.engine
+        if self.retry_after > time.monotonic():
+            raise ToolFailure('调试端点暂不可用，重试冷却 2 秒。请先启动 aitest chrome 或配置 --auto-start-url')
         started = time.monotonic()
         old = self.engine
         try:
@@ -71,12 +87,13 @@ class Server:
                     candidate = await self.open_browser()
                 except CDPUnavailable:
                     if delay == ATTACH_DELAYS[-1]:
+                        self.retry_after = time.monotonic() + 2
                         raise
                     continue
                 if old is not None and getattr(old, 'target', {}).get('id'):
                     if (old.endpoint, old.target['id']) != (candidate.endpoint, candidate.target.get('id')):
                         await candidate.close()
-                        raise ToolFailure('重连后目标标签页已变化，未执行动作。请核对目标并重启 MCP 会话')
+                        raise ToolFailure('重连后目标标签页已变化，未执行动作。用 browser_targets 核对目标，明确授权后再 browser_attach')
                 self.engine = candidate
                 if hasattr(candidate.conn, 'on_timing'):
                     candidate.conn.on_timing = self.quality.cdp_timing
@@ -89,22 +106,42 @@ class Server:
     async def call(self, name: str, args: dict) -> str:
         started = time.monotonic()
         self.quality.begin(started)
+        token = current.set(self.policy)
         text = ""
         try:
+            if self.workspace and name not in blackbox.TOOLS:
+                raise PolicyError('黑盒会话未开放该工具，请用 tool_help 查看允许的操作')
+            self.policy.guard(name, args)
             text = await self._dispatch(name, args)
             return text
         except Exception as exc:
+            if isinstance(exc, PolicyError):
+                self.blocked += 1
             text = str(exc)
             raise
         finally:
+            current.reset(token)
             self.quality.record(name, started, text, args)
 
     async def _dispatch(self, name, args):
+        if name == 'tool_help':
+            return json.dumps(help_for(self.tools, **args), ensure_ascii=False)
+        if name == 'blackbox_files' and self.workspace:
+            return json.dumps(self.workspace.files(**args), ensure_ascii=False)
+        if name in ('browser_status','browser_targets','browser_attach','browser_reconnect'):
+            return json.dumps(await session_tools.manage(self, name, args), ensure_ascii=False)
+        if self.workspace and name != 'metrics':
+            eng = self.engine
+            if not eng or not eng.conn or eng.conn.closed:
+                async with self.page_lock:
+                    eng = await asyncio.wait_for(self.eng(), READ_TIMEOUT)
+            if await asyncio.wait_for(eng.ev('location.origin'), 3) != self.workspace.origin:
+                raise PolicyError('页面已离开授权来源，暂停黑盒操作，请核对目标')
         if name == 'live_state':
             return await self._live_state(**args)
         if name == 'live_frame':
-            if not self.engine or self.engine.conn.closed:
-                raise ValueError('请先用 live_state 开启画面流')
+            if not self.engine or self.engine.conn.closed or not self.engine.vision.active:
+                await self._live_state(vision='stream', preload=False)
             vision = self.engine.vision
             region = None
             if 'region' in args:
@@ -115,16 +152,18 @@ class Server:
                 try:
                     region = await asyncio.wait_for(self.engine.ev(REGION), .5)
                 except (RuntimeError, asyncio.TimeoutError):
-                    pass
+                    region = {'reason':'region_unavailable'}
             data, cropped, original = await vision.read(region=region, **args)
             if data is None:
                 self.quality.images['unchanged'] += 1
                 return json.dumps({'unchanged': True, **vision.last_region})
             self.quality.image(data, cropped, original)
+            self.quality.frame_reasons[vision.last_region['reason']] += 1
+            self.quality.region_reasons[vision.last_region['semantic_reason']] += 1
             if cropped and vision.last_region['source'] != 'pixels':
                 self.quality.images['semantic'] += 1
             return data
-        if name == 'execute_until':
+        if name in ('execute_until','run_flow'):
             from .executor import execute_until
 
             timeout = args.get('timeout_seconds', BATCH_TIMEOUT)
@@ -139,6 +178,11 @@ class Server:
                     raise ValueError('vision 支持 off 或 auto')
                 plan = {k: v for k, v in args.items() if k not in ('timeout_seconds', 'vision')}
                 try:
+                    if name == 'run_flow':
+                        from .flow import run_flow
+                        self.flow_count += 1
+                        flow = run_flow(eng, **plan, record=self.quality.plan_result)
+                        return json.dumps(await asyncio.wait_for(flow, timeout), ensure_ascii=False)
                     result = await asyncio.wait_for(execute_until(eng, **plan), timeout)
                 except asyncio.TimeoutError:
                     raise ToolFailure(f'计划超过 {timeout} 秒，已停止后续动作。请先回查页面和请求，勿直接重跑') from None
@@ -152,7 +196,9 @@ class Server:
                         result['vision_error'] = str(exc)[:160]
                 return json.dumps(result, ensure_ascii=False)
         if name == 'metrics':
-            return json.dumps(self.quality.metrics(), ensure_ascii=False)
+            return json.dumps({**self.quality.metrics(), 'flows':self.flow_count, 'blackbox':bool(self.workspace),
+                               'test_data':self.ledger.entries[-30:], 'policy': {'mode':self.policy.mode,
+                               'raw_js':self.policy.js, 'blocked':self.blocked, 'batch_js_started':self.js_started}}, ensure_ascii=False)
         if name in mcp_quality.OFFLINE:
             result = await asyncio.to_thread(self.quality.offline, name, args)
             return json.dumps(result, ensure_ascii=False)
@@ -199,7 +245,7 @@ class Server:
                 raise ToolFailure(f"{recent}\n{detail}".lstrip()) from None
             raise ToolFailure(f"{name} 超过 {timeout} 秒，请检查页面是否响应或是否还有动作在运行") from None
 
-    async def _live_state(self, since=None, wait_ms=0, vision=None, delta=False):
+    async def _live_state(self, since=None, wait_ms=0, vision=None, delta=False, preload=True):
         if type(delta) is not bool:
             raise ValueError('delta 需要布尔值')
         if vision not in (None, 'stream', 'off'):
@@ -220,7 +266,16 @@ class Server:
         result = await eng.live.read(since, wait_ms)
         if result.get('reset'):
             self.quality.cursor_resets += 1
-        if auto and self.engine is eng:
+        origin = eng.live.state.get('origin')
+        if not self.workspace and preload and origin and origin not in self.reviewed:
+            try:
+                review = await asyncio.to_thread(startup_review, origin, self.ledger.site)
+                if review:
+                    result['regression'] = review
+            except (ValueError, OSError) as exc:
+                result['regression'] = {'warning':str(exc)[:160]}
+            self.reviewed.add(origin)
+        if auto and preload and self.engine is eng:
             # 并发等待者共享进度，显式 since 可独立回放，不能回退自动游标。
             previous = self.live_cursor or ''
             if not previous.startswith(eng.live.session + ':') or int(previous.split(':')[1]) <= int(result['cursor'].split(':')[1]):
@@ -298,7 +353,13 @@ class Server:
         if name == "table":
             return json.dumps(await eng.table(**args), ensure_ascii=False)
         if name == "network":
-            return json.dumps(eng.network(**args), ensure_ascii=False)
+            data = eng.network(**args)
+            if isinstance(data, dict) and data.get('state') == 'pending':
+                deadline = time.monotonic() + .5
+                while time.monotonic() < deadline and data.get('state') == 'pending':
+                    await asyncio.sleep(.025)
+                    data = eng.network(**{**args, 'request_id':data['request_id']})
+            return json.dumps(data, ensure_ascii=False)
         if name == "act":
             from .scenario import execute_action
 
@@ -334,7 +395,12 @@ class Server:
             if not isinstance(script, str) or not any(line.strip() and not line.lstrip().startswith("#")
                                                        for line in script.splitlines()):
                 raise ToolFailure("batch 的 script 需要至少一条命令，每行一条")
-            res = await run_lines(eng, script.splitlines(), emit=progress.output.append, on_step=progress.step,
+            def on_step(index, command):
+                progress.step(index, command)
+                if command == 'js':
+                    self.js_started += 1
+
+            res = await run_lines(eng, script.splitlines(), emit=progress.output.append, on_step=on_step,
                                   keep_going=bool(args.get("keep_going")),
                                   stop_requested=progress.stop_requested,
                                   allow_irreversible=bool(args.get("allow_irreversible")))
@@ -358,6 +424,9 @@ class Server:
             why = sc.validate(data, allow_irreversible=bool(args.get("allow_irreversible")))
             if why:
                 raise ValueError(why)
+            ledger = None
+            if 'test_data' in args:
+                ledger = self.ledger.begin(args['test_data'], data, args, eng.target.get('url'))
             only = args.get("only")
             journal = sc.Journal(args["journal"], data, only, bool(args.get("resume"))) if args.get("journal") else None
             started = time.monotonic()
@@ -366,10 +435,13 @@ class Server:
                                stop_requested=stop_requested,
                                allow_irreversible=bool(args.get("allow_irreversible")))
             self.quality.scenario(res)
+            tracked = self.ledger.finish(ledger, res) if ledger else None
             passed = sum(1 for r in res if r["ok"])
             paused = any(r.get("paused") for r in res)
             status = "paused" if paused else ("passed" if passed == len(res) else "failed")
             text = f"{status} · {passed}/{len(res)} 通过 · {time.monotonic() - started:.2f}s"
+            if tracked:
+                text += '\ntest_data ' + json.dumps(tracked, ensure_ascii=False)
             if args.get("report"):
                 text += f"\n报告 {sc.write_report(res, args['report'], data.get('name', ''), data.get('source'))}"
             for item in (r for r in res if not r["ok"]):
@@ -388,6 +460,9 @@ class Server:
             return text
         if name == "api":
             res = await eng.api(args["method"], args["path"], args.get("body"), args.get("base"))
+            if res['status'] in (401,403):
+                return (f"{res['status']} {args['method'].upper()} 请求被拒绝。检查账号权限，使用已授权页面操作。"
+                        '历史响应仅用于取证，可用 network 传 path、status 和 fields 查询，不能证明本次请求成功。')
             return f"{res['status']} {args['method'].upper()} {args['path']}\n{res['body'][:1500]}"
         if name == "shot":
             return await eng.shot(args["path"])
@@ -443,9 +518,9 @@ def _utf8_stdio():
         pass
 
 
-async def serve(open_browser: Callable[[], Awaitable[Engine]]):
+async def serve(open_browser: Callable[[], Awaitable[Engine]], *, policy=None, site=None, workspace=None):
     _utf8_stdio()
-    srv = Server(open_browser)
+    srv = Server(open_browser, policy=policy, site=site, workspace=workspace)
     loop = asyncio.get_running_loop()
     pending: dict[int | str, asyncio.Task] = {}
     cancelled: set[int | str] = set()
@@ -474,7 +549,7 @@ async def serve(open_browser: Callable[[], Awaitable[Engine]]):
         if method == "initialize":
             send({"jsonrpc": "2.0", "id": mid, "result": {
                 "protocolVersion": PROTOCOL,
-                "instructions": INSTRUCTIONS,
+                "instructions": srv.policy.instructions + (blackbox.skill_text() if workspace else INSTRUCTIONS),
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": "aitest", "version": VERSION},
             }})
@@ -487,7 +562,7 @@ async def serve(open_browser: Callable[[], Awaitable[Engine]]):
                 cancelled.add(request_id)
                 srv.cancel(task)
         elif method == "tools/list":
-            send({"jsonrpc": "2.0", "id": mid, "result": {"tools": TOOLS}})
+            send({"jsonrpc": "2.0", "id": mid, "result": {"tools": srv.tools}})
         elif method == "tools/call":
             if mid is None or mid in pending:
                 continue

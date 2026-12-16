@@ -92,9 +92,12 @@ aitest trend --reports .aitest/reports
 
 ```bash
 python3 -m unittest discover -s tests -q
+python3 tests/benchmark/blackbox.py
 python3 tests/benchmark/unattended.py
 python3 tests/benchmark/run.py
 ```
+
+安装 DSH 后可运行 `python3 tests/benchmark/dsh_blackbox.py`。该测试使用临时 DSH 配置、本机模拟模型端点和真实无头 Chrome，检查工具清单、文档读取、页面操作及报告写入。可用 `DSH_BIN` 指定 CLI 绝对路径，不调用外部模型。
 
 基准使用临时本地 HTTP 订单页、内存记录和隔离的无头 Chrome。运行正常和预置缺陷两组用例，检查失败动作和诊断、写入后清理、真实 stdio MCP、短引用、两套浏览器身份和错误身份拦截。计时对照使用同一版引擎分别指定旧的 1.2 秒等待和默认自适应等待。基准报告保存在 `.aitest/reports/benchmark/`。结果反映给定测试用例的检测能力，未衡量大模型自主发现缺陷的比例。
 
@@ -368,7 +371,7 @@ aitest run --suite .aitest/generated/purchase --workers .aitest/workers.yaml \
 }
 ```
 
-每组针对一个可编辑文本字段，最多 30 个用例。`length` 生成指定数量的 A，最大 4096。用真实输入和回读检查即时校验，默认额外观察 300ms，可用 `settle_ms` 调整。`required` 只接受空白输入，判定依据是字段无效状态。需要区分错误原因时加 `error` 匹配文案。输入未被完整接受时 `input_matched=false`，需复核。工具不会主动提交表单，默认恢复并回读原字段值。发生意外写请求、页面切换或目标丢失时暂停，`restore=blocked` 需回查。`verified` 仅证明页面字段值恢复。提交、持久化验证和服务端清理使用 `run_scenario` 或 `execute_plan`。
+每组针对一个可编辑文本字段，最多 30 个用例。`length` 生成指定数量的 A，最大 4096。用真实输入和回读检查即时校验，默认额外观察 300ms，可用 `settle_ms` 调整。`required` 只接受空白输入，判定依据是字段无效状态。需要区分错误原因时加 `error` 匹配文案。回读值不同时 `input_matched=false`，`classification` 会标记截断 `truncated`、未改变 `unchanged`、清空 `rejected`、疑似格式化 `formatted` 或其他变化 `transformed`。前四种可作为明确预期，默认不会计作校验报错通过。工具不会主动提交表单，默认恢复并回读原字段值。发生意外写请求、页面切换或目标丢失时暂停，`restore=blocked` 需回查。`verified` 仅证明页面字段值恢复。提交、持久化验证和服务端清理使用 `run_scenario` 或 `execute_plan`。
 
 ### 回归记忆
 
@@ -417,7 +420,7 @@ actions:
 
 独立的 `{"wait_for":{"route_not":"/login"}}` 会合并进前一条尚无等待条件的操作，否则按只读 `check` 执行。`route_not` 要求路由非空且不含指定文本。
 
-负向测试可写 `{"click":"检查","wait_for":{"error":"金额无效"}}`。`wait_for.error` 等待本步提示，`expect.error` 在稳定后核对本步事件，两者都支持非空文本或列表，按子串匹配。瞬时提示也能判定，旧提示无法证明本次操作成功。额外出现的校验错误仍会暂停。表单仍有校验错误时可填选修正或取消。
+负向测试可写 `{"click":"检查","wait_for":{"error":"金额无效"}}`。也可把 `error` 写在 `response` 内部，文案冲突时会在执行前拒绝。站内哈希导航用 `{"goto":"#/orders","wait_for":{"route":"#/orders"}}`。`wait_for.error` 等待本步提示，`expect.error` 在稳定后核对本步事件，两者都支持非空文本或列表，按子串匹配。瞬时提示也能判定，旧提示无法证明本次操作成功。额外出现的校验错误仍会暂停。表单仍有校验错误时可填选修正或取消。
 
 若预期后端拒绝，需在触发动作的同一步声明 `response.method`、具体的 4xx 状态与 `error` 文案。建议指定 `path_exact`，多来源时加 `origin`。本步只能有一个匹配的请求，接口和文案都要满足。其他请求失败、传输错误、5xx 以及意外写入仍会中止。下面的 PUT 示例仅适用于已授权的测试环境，需另行开启写入许可。
 
@@ -443,11 +446,11 @@ actions:
 
 ### 连接恢复
 
-MCP 首次接管遇到端点或页面暂未就绪时，间隔 200、500、1000 毫秒最多重试三次，受工具总超时限制。权限拒绝和多个候选端点的歧义直接返回。已建立的连接断开后，下一次页面操作会重新接管并核对端点和标签页 ID。目标改变时停止操作。浏览器仍需事先启动，断线前发出的操作不会自动重放。重连后需重新开启画面流。
+MCP 首次接管遇到端点或页面暂未就绪时，间隔 200、500、1000 毫秒最多重试三次，受工具总超时限制。权限拒绝和多个候选端点的歧义直接返回。已建立的连接断开后，下一次页面操作会重新接管并核对端点和标签页 ID。目标改变时停止操作。浏览器仍需事先启动，断线前发出的操作不会自动重放。首次接管重试耗尽后冷却 2 秒。直接调用 `live_frame` 会自动开启画面流，结束时用 `live_state {"vision":"off"}` 关闭。
 
 ### MCP 使用统计
 
-`metrics` 保留 `calls`、`ms` 和 `bytes`。计数范围为当前 MCP 服务进程。`field_validation` 返回分组数、用例数、实际执行与通过数以及已核对恢复的组数。`vision.semantic` 统计语义裁剪次数。首帧后自动取图优先选择可见下拉、校验区域或顶层弹窗，定位不稳定时回退像素变化。图片附带的 `source` 指明区域来源。
+`metrics` 保留 `calls`、`ms` 和 `bytes`。计数范围为当前 MCP 服务进程。`field_validation` 返回分组数、用例数、实际执行与通过数以及已核对恢复的组数。`vision.semantic` 统计语义裁剪次数。首帧后自动取图优先选择可见下拉、校验区域或顶层弹窗，定位不稳定时回退像素变化。图片附带 `source`、`reason` 和 `semantic_reason`。`vision.reasons` 和 `vision.semantic_reasons` 汇总首帧、整图请求、区域过大、动画、遮挡和无节省等原因。
 
 - `js.batch_pct` 是提交的 `batch` 中含 `js` 命令的批次百分比，`commands` 统计这些脚本中的 JS 命令行数，包括中途停止后未执行的行。
 - `plans` 统计有执行结果的 `execute_until`，含展开后步数分布 `lengths`、平均长度 `average_length`、完成步数 `completed_steps` 和暂停原因 `pause_reasons`。参数拒绝、客户端取消和整体超时只计入工具调用。
@@ -677,12 +680,12 @@ aitest attach
 # 1. 先让工具自己走一遍：页面结构 + 真实接口 + 页面级回归
 aitest explore --current --out .aitest/discovery --feature purchase-orders --deep
 
-# ── A. 有代码（白盒）：从仓库里读「应该是什么」
+# ── A. 已授权白盒分析：从仓库里读「应该是什么」
 aitest contract --repo <后端仓库> --out .aitest/contract/purchase-orders \
                 --filter "(order|account)/" \
                 --pages .aitest/discovery/pages.json
 
-# ── B. 没代码（黑盒）：靠实验反推「实际拦了什么」
+# ── B. 用户指定黑盒测试：靠实验反推「实际拦了什么」
 aitest probe --matrix --open 新增 --submit 保存 --feature <功能名> --route "#/<路由>"
 
 # 2. 按「测试产物目录约定」试跑候选场景，确认后保存进 .aitest/scenarios/
@@ -693,15 +696,15 @@ aitest probe --matrix --open 新增 --submit 保存 --feature <功能名> --rout
 | 新功能、没测过 | `explore` 先摸清结构 |
 | 浏览器没开目标页 | `open <url>` |
 | 想知道「页面有没有变」 | `run` 回放 `explored.yaml` |
-| 有代码：验证业务规则 | `contract` 挖规则 → 补 body → `run` |
-| 没代码：验证规则 | `probe --matrix` 实验反推 → `run` |
+| 获准白盒验证业务规则 | `contract` 挖规则 → 补 body → `run` |
+| 黑盒验证规则 | `probe --matrix` 实验反推 → `run` |
 | 一次性临时操作 | `batch` 手打几行 |
 | 操作组件（下拉/日期/树） | `component {kind, label, value}`，走组件配方；`inspect` 看命中了哪份配方 |
 | 给新组件学一份配方 | `lab --label 控件 --component select --draft` 出草案 → 补 steps → `lab ... --component library/name --value 值` 验证 |
 | 批量学组件库文档 | `lab --learn --url <文档页> --component select,cascader,date-picker --limit 2 --out .aitest/learned` |
 | 看哪些组件没适配 | 场景失败时看 `.aitest/learn-queue/`（自动记录 miss 的结构和原因） |
 | 单步动一下 / 截一张图 | `act` / `shot` |
-| 需要绕过前端验证后端 | `api` 直连（复用页面 token） |
+| 需要绕过前端验证后端 | 获准接口测试时使用 `api`，不自动复用自定义鉴权头 |
 | 拖拽/画布等 AI 探不到的交互 | `record`（人演示一遍） |
 | 换别的客户端 / IDE | `mcp-serve` |
 
@@ -717,7 +720,7 @@ aitest probe --matrix --open 新增 --submit 保存 --feature <功能名> --rout
 | 类型 | 例子 | 来源 | 自动？ |
 |---|---|---|---|
 | **观测型** | 列名、行数、必填标记、请求参数、提示语原文 | 当前实测值 | ✅ `explore` / `suggest`，带 `# [auto]` |
-| **语义型** | 提醒 < 阻塞、处理方式唯一、编辑不改归属 | 有代码：后端代码/文档/diff；没代码：黑盒探测 | ✅ `contract` 挖候选 / `probe` 反推 |
+| **语义型** | 提醒 < 阻塞、处理方式唯一、编辑不改归属 | 已授权白盒分析时可用代码与 diff；黑盒依据 PRD 与契约 | ✅ `contract` 挖候选 / `probe` 反推 |
 
 `[auto]` 只证明「和刚才一样」，**不证明业务对错**——从现状反推期望，会把 bug 冻结成期望。
 
@@ -835,6 +838,7 @@ aitest clean --run-id 20261119-102543-purchase-orders-readonly --apply
 | `AITEST_HOME` | 会话缓存目录，默认 `~/.aitest`（Windows：`%USERPROFILE%\.aitest`）；只读 HOME/沙箱下设为可写目录 |
 | `AITEST_PROFILE` | Chrome profile 目录，默认 `<AITEST_HOME>/chrome-profile`；指向 `~/.aitest/chrome-profile` 可让所有项目共用登录态 |
 | `AITEST_ENDPOINT` | 固定 CDP 端点，命令行 `--endpoint` 优先 |
+| `AITEST_MCP_POLICY` | MCP 执行策略，默认 `standard`，也可选 `strict` 或 `debug` |
 | `AITEST_AUTO_START_URL` | MCP 首次接管时启动独立无头浏览器，与 `AITEST_ENDPOINT` 互斥 |
 | `AITEST_SITE` | 产物站点名，等价于 `--site`；未设置时看 `.aitest/aitest.json` 和页面 origin |
 | `AITEST_BROWSER` | 浏览器可执行文件路径，`aitest chrome` 会用它，跳过自动查找 |
@@ -909,6 +913,41 @@ agent：aitest attach → dump → explore/probe/contract → 生成场景 → r
 走白盒 `contract` 还是黑盒 `probe`，见 [业务测试](references/business-testing.md)；
 两条路都会产出可回放的 YAML，而不是一次性操作。
 
+## DSH 独立黑盒工作区
+
+黑盒模式由用户指定。普通 DSH 桌面会话中，`aitest` 的服务策略无法限制客户端的 Shell 和文件工具。专用模式使用独立目录、DSH headless 配置和 MCP 工具白名单，保留桌面配置。
+
+在项目外创建空目录，示例网址请替换为获准测试的站点。启动地址会写入配置文件，请勿包含密钥和登录令牌。
+
+```bash
+aitest blackbox-init "$HOME/aitest-acceptance" --url https://example.com
+cd "$HOME/aitest-acceptance"
+export DSH_HOME="$HOME/.dsh-aitest-acceptance"
+dsh --profile headless --patch "$PWD/dsh-blackbox.yml" --permission-mode read-only '按 AGENTS.md 进行黑盒测试，先确认范围，再核对需求并生成报告。'
+```
+
+使用独立的 DSH 配置目录和已授权模型配置。不要为这个 profile 追加通用文件、命令、其他 MCP 或代理工具。`--dump-config` 可检查合并结果。DSH 版本或插件变化后重新检查实际工具清单。该方案限制客户端工具和 MCP 调用路径，不能代替操作系统隔离或站点权限控制。
+
+macOS 若未将 `dsh` 加入 PATH，可将上面命令中的 `dsh` 换成 `"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh"`。普通桌面会话不会自动套用此配置。
+
+- 把授权材料放进 `requirements`、`contracts`、`knowledge`、`scenarios` 或 `regression`。`blackbox_files` 支持列举、分页读取直接子目录内的 Markdown、纯文本、JSON 或 YAML。在 `reports` 和 `evidence` 下只允许新建 Markdown 或 JSON，不能覆盖已有文件。
+- 黑盒模式通过 `--blackbox-root` 配合 `--auto-start-url` 启用。新建无头浏览器使用临时登录态，登录和写操作都需要授权。涉及外部跳转或无法核对身份时先停止。普通 `mcp-serve` 仍保留现有场景和调试功能。
+- `tool_help {}` 返回当前开放工具。`tool_help {"name":"network"}` 返回参数和示例。先用 `browser_status` 查看连接，再用 `browser_reconnect` 重新接管原目标。同源目标由 `browser_targets` 列出，获准切换时给 `browser_attach` 传 `target_id`。切换后重新观察页面，不重放之前的动作。
+- `network {"path":"/api/orders","view":"schema"}` 从已捕获的响应中读取字段路径和类型。数组以第一项为例，敏感分支停止展开，最多 100 个路径和 7 层。按返回的请求 ID 和路径核对标量，缺失字段不代表业务值为 null。
+
+使用 `run_flow` 将可预测动作分段执行。计划整体预检后逐段运行。`evidence` 只查本段捕获的请求。未捕获或没有取得所需字段时暂停，保留已执行步骤和剩余段数。查询证据只收集值，业务预期仍需显式断言。
+
+```json
+{
+  "stages": [
+    {"name":"查询订单","actions":[{"click":"查询","wait_for":{"response":{"method":"GET","path_exact":"/orders","status":200}}}],"evidence":{"path":"/orders","view":"schema"}},
+    {"name":"核对列表","actions":[{"check":{"text":"订单"}},{"query_ui":{"include":["buttons"]}}]}
+  ]
+}
+```
+
+会话结束后，操作者可独立运行 `aitest audit-dsh /path/to/session.v4.jsonl.zstd`。支持未压缩 JSONL，压缩日志需要 `zstd`。审计按调用 ID 去重，输出调用序号、工具名和风险分类，不输出脚本、路径、输入值或工具结果。只根据已记录的调用参数标记线索，不能证明命令执行成功或没有发生其他访问。审计不向黑盒模型开放。
+
 ## 接入 MCP
 
 MCP 把同一套能力暴露成工具，客户端可以直接调用，不用让模型敲命令行。
@@ -917,6 +956,44 @@ MCP 把同一套能力暴露成工具，客户端可以直接调用，不用让�
 ```bash
 aitest mcp-serve          # stdio，行分隔 JSON-RPC
 ```
+
+### MCP 执行策略
+
+源码版默认使用 `standard`，重启 MCP 服务后生效。可在服务启动时通过 `--policy` 或环境变量 `AITEST_MCP_POLICY` 选择模式。
+
+| 模式 | `batch` | 原始 JS |
+|---|---|---|
+| `standard` | 保留已有命令，整批预检 | 默认关闭，可在启动时显式指定 `--allow-js` |
+| `strict` | 只接受限定的控件、查询和断言命令，禁用独立写 API 和 `allow_irreversible` | 始终关闭 |
+| `debug` | 兼容调试脚本 | 开启，仅用于受信的测试环境 |
+
+策略检查 MCP 批次、场景、执行计划、回滚和清理中的原始 JS。CLI 独立运行时保持原有行为。策略只作用于本 MCP 服务，页面操作仍可能触发写入。`metrics.js.commands` 记录提交的批次 JS 行数，`metrics.policy.batch_js_started` 记录实际开始执行的行数，`policy.blocked` 记录拒绝的调用次数。
+
+#### 查询网络证据和页面布局
+
+`network` 传入 `fields` 时仅检查已捕获的 XHR/Fetch JSON 响应。默认选取精确路径下最近的 GET 200，指定 `origin` 可区分多个接口来源，指定 `request_id` 可核对具体请求。返回 `ts`、`matches` 和 `state`。截断、未就绪或无法读取的响应不返回字段值。对象和数组只返回类型及长度。字段名及值按敏感特征脱敏，仍需限制查询范围。401/403 时检查权限，历史成功响应不能证明当前操作成功。
+
+```json
+{"path":"/api/orders","method":"GET","status":200,"fields":["data.total","data.rows.0.name"]}
+```
+
+`query_ui` 支持通过 `selector` 筛选可见元素，返回 `elements`。`styles` 只读取排版、尺寸、颜色等常用计算样式，`attributes` 只读取角色、输入约束及无障碍状态等限定属性。
+
+```json
+{"selector":".ant-drawer-title","include":["text","bounds","styles","attributes"],"limit":3}
+```
+
+#### 回归提醒和临时数据
+
+从被测项目根目录启动服务。首次 `live_state` 按当前页面来源查找项目或站点的 `reports`，有历史记录时附带 `regression`。结构化报告按已登记站点或来源匹配。最近 20 个 `*/report.md` 可识别 `D1` 和 `FT-01` 编号，优先匹配报告头声明的页面来源。报告中的文字仅作复查线索。需要指定其他目录或手动补充时用 `regression_check`。
+
+在 `run_scenario` 参数里附加 `test_data` 可跟踪一组已获授权的临时数据。创建或修改步骤写入原场景，场景须提供 `mutates`、`cleanup` 和 `verify_cleanup`。只在用户已明确授权的范围内设置 `authorized`。删除需回查 404 或 410，恢复或停用需回查具体业务字段。台账记录在对应产物目录的 `reports/test-data/`，`metrics.test_data` 显示本进程最近 30 条记录。中断或清理核对失败会保留 `pending_review`，停用成功仍会标注 `residual=true`。
+
+```json
+{"path":"/absolute/path/to/scenario.yaml","test_data":{"alias":"order-probe","authorized":true,"recovery":"restore"}}
+```
+
+### MCP 工具一览
 
 | 工具 | 作用 |
 |---|---|

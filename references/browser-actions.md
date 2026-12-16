@@ -29,12 +29,12 @@
 | 浏览器没开目标页 | `open <url>`（开新页并接管） |
 | 登录态/会话位置不清楚 | `env`（HOME / endpoint / profile / 上次接管的标签页） |
 | 想知道"页面有没有变" | `run` 回放 `explored.yaml` |
-| 有代码：验证业务规则 | `contract` 挖规则 → 补 body → `run` |
-| **没代码**：验证规则 | `probe --matrix` 实验反推 → `run` |
+| 获准白盒验证业务规则 | `contract` 挖规则 → 补 body → `run` |
+| 黑盒验证规则 | `probe --matrix` 实验反推 → `run` |
 | 稳定场景反复跑 | `run` 或 MCP `run_scenario` 一次执行整条路径，跨功能回归用 `run --suite` |
 | 单步调试 | `act`。仅需保存图片证据时用 `shot` |
 | 要看得更细的断言 | `suggest` 在现有场景上再生成一遍 |
-| 需要绕过前端验证后端 | `api` 直连（复用页面 token） |
+| 需要绕过前端验证后端 | 获准接口测试时使用 `api`，不自动复用自定义鉴权头 |
 | 拖拽/画布等 AI 探不到的交互 | `record`（人演示一遍，生成可回放骨架） |
 | 换别的客户端/IDE | `mcp-serve` |
 
@@ -93,6 +93,11 @@ js <表达式>
 
 
 ## MCP
+
+默认 `standard` 模式会在执行首行之前拒绝包含 `js` 的批次。`strict` 还限制批次命令并禁止独立写 API。客户端不能在工具参数中更改服务策略。检查 `metrics.policy` 核对模式、被拒次数和实际开始的 JS 命令数。
+
+- 收到 401 或 403 时核对登录与角色。`network` 支持 `path`、`method`、`status`、`request_id` 和 `fields`，仅从已捕获响应获取指定 JSON 标量。`pending` 表示尚未完成读取，`not_captured` 说明没有匹配证据。不要把旧请求当成本次操作结果。
+- 查询布局时用 `query_ui` 的 `selector` 配合 `include` 中的 `styles`、`bounds`、`attributes`、`text`。临时记录用有 `cleanup` 和 `verify_cleanup` 的场景，`test_data.recovery` 可选 `restore`、`delete` 或 `disable`。
 
 授权的即时字段校验用 `field_validation {"field":"名称","cases":[{"value":"","expect":"required"},{"length":30,"expect":"valid"},{"length":31,"expect":"invalid"}],"restore":true}`。核对 `restore` 和实际写请求。`execute_until` 支持独立 `wait_for` 和 `route_not`。动态页面用默认 `live_frame {}` 优先看下拉、错误字段或弹窗区域，核对整页布局再取全图。
 

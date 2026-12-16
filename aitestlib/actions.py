@@ -11,10 +11,13 @@ from .engine import QUERY_NAMES
 from .duration import parse_wait_seconds
 from .observations import _condition_keys, _control_failures, observe
 from .scenario_spec import ACTION_KEYS, CONTROL_ACTIONS, _field_args, parse_step
+from .mcp_policy import current, PolicyError
 
 
 def validate(scenario: dict, allow_irreversible: bool = False) -> str | None:
     """写场景必须能回滚：要么每步带 rollback，要么场景带 cleanup。"""
+    if policy := current.get():
+        policy.scenario(scenario)
     steps = scenario.get("steps")
     if not isinstance(steps, list) or not steps:
         return "场景需要非空 steps"
@@ -166,6 +169,8 @@ async def execute_action(engine, name: str, arg=None, *, conditioned: bool = Fal
     if name == "goto":
         return await engine.goto(str(arg), settle=0) if conditioned else await engine.goto(str(arg))
     if name == "js":
+        if (policy := current.get()) and not policy.js:
+            raise PolicyError(policy.instructions)
         return await engine.ev(str(arg))
     if name == "component":
         spec = arg if isinstance(arg, dict) else {}

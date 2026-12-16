@@ -1,6 +1,6 @@
-## 主线：先判断有没有代码
+## 主线：先按用户授权确定测试模式
 
-两条路都从同一个起点开始（接管浏览器），第 2 步起分叉：
+黑盒测试限制适用于整个会话。只使用授权文档和 aitest MCP，禁止查阅源码、调用 Git 或通过 Shell 操作浏览器。以下 CLI 命令供获准运行本地命令的操作者参考。
 
 ```bash
 # 0. 保持已登录的浏览器运行。后续命令会自动接管，排查时可用 aitest env --offline。
@@ -8,12 +8,12 @@
 # 1. 不管黑白，都先让 AI 自己走一遍：页面结构 + 真实接口 + 页面级回归
 aitest explore --current --out .aitest/discovery --feature purchase-orders --deep
 
-# ── A. 有代码（白盒）：从仓库里读"应该是什么"
+# ── A. 已授权白盒分析：从仓库里读"应该是什么"
 aitest contract --repo <后端仓库> --out .aitest/contract/purchase-orders \
                 --filter "(order|account)/" \
                 --pages .aitest/discovery/pages.json
 
-# ── B. 没代码（黑盒）：靠实验反推"实际拦了什么"
+# ── B. 用户指定黑盒测试：靠实验反推"实际拦了什么"
 aitest probe --matrix --open 新增 --submit 保存 --feature <功能名> --route "#/<路由>"
 
 # 2. 按「测试产物目录约定」试跑候选场景，确认后保存进 .aitest/scenarios/
@@ -28,7 +28,7 @@ aitest probe --matrix --open 新增 --submit 保存 --feature <功能名> --rout
 | 类型 | 例子 | 来源 | 自动？ |
 |---|---|---|---|
 | **观测型** | 列名、行数、必填标记、请求参数、提示语原文 | 当前实测值 | ✅ `explore` / `suggest` 生成，带 `# [auto]` |
-| **语义型** | 提醒<阻塞、处理方式唯一、编辑不改归属 | 有代码：后端代码/文档/diff<br>没代码：黑盒探测反推 | ✅ `contract` 挖候选 / `probe` 实验反推 |
+| **语义型** | 提醒<阻塞、处理方式唯一、编辑不改归属 | 已授权白盒分析时可用代码与 diff<br>黑盒依据 PRD 与契约 | ✅ `contract` 挖候选 / `probe` 实验反推 |
 
 `[auto]` 只证明"和刚才一样"，**不证明业务对错**——从现状反推期望，会把 bug 冻结成期望。
 
@@ -42,12 +42,11 @@ aitest probe --matrix --open 新增 --submit 保存 --feature <功能名> --rout
 - api: {method: PUT, path: /api/xxx/2, body: {annual_quota: 0}, expect_status: 400, expect_body: "必须大于0"}
 ```
 
-期望被拒 ⇒ **零写入**，所以唯一性、金额区间、长度上限、枚举合法性这些"只能在服务端证明"的规则，
-既安全又可重复。正向请求才会改数据，必须配 `rollback`。
+预期拒绝的请求也可能发生写入。执行前确认授权和恢复方案，结束后核对实际结果。
 
-## 黑盒模式（拿不到代码时）
+## 黑盒模式
 
-这是给"只有 UI、没有仓库"的场景准备的：**规则不读代码，靠实验反推**。
+即使能访问仓库，也只根据获准使用的外部材料判断业务预期。工具能力用 `tool_help` 查询，禁止读取实现或调用外部脚本。
 
 ```bash
 aitest probe --matrix --open 新增 --dry-run
@@ -69,7 +68,7 @@ aitest probe --field 金额 --open 新增 --submit 保存 --values ",0,-1,1.234,
 - 单账号探不出**权限矩阵**
 - 要靠**跨字段极值组合**才能逼近组合规则（A 大 B 小、重复业务键），`--matrix` 只做单字段
 
-### 和白盒交叉校验才是金矿
+### 用户明确授权混合测试时的交叉核对
 
 同一条规则两边都写：代码说"提醒必须小于阻塞"，实测却放过了 ⇒ 要么实现有 bug，要么部署版本不对。
 （`aitest compare` 还没做，目前靠 agent 对两份报告人工比对。）
