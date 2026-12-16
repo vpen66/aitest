@@ -170,6 +170,21 @@ async def cmd_suggest(args):
 async def cmd_mcp(args):
     from .mcpsrv import serve
 
+    if args.auto_start_url:
+        from .unattended import ManagedChrome
+        if args.endpoint or args.match:
+            print('自动启动使用独立浏览器，不能同时指定 endpoint 或 match', file=sys.stderr)
+            return 2
+        try:
+            managed = ManagedChrome(args.auto_start_url)
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        try:
+            await serve(managed.open)
+        finally:
+            await managed.close()
+        return 0
     await serve(lambda: _open(args))
 
 
@@ -254,3 +269,43 @@ async def cmd_lab(args):
         return 1
     finally:
         await eng.close()
+
+
+async def cmd_live(args):
+    """输出初始状态和后续 JSONL 事件，或执行短计划。"""
+    import yaml
+    from .executor import execute_until
+
+    eng = None
+    try:
+        plan = yaml.safe_load(args.file.read_text(encoding='utf-8-sig')) if args.file else None
+        if args.file and (not isinstance(plan, dict) or plan.keys() != {'actions'}):
+            raise ValueError('计划文件需要且只接受 actions 字段')
+        if not 0 <= args.seconds <= 86400:
+            raise ValueError('seconds 需要 0–86400 秒')
+        eng = await _open(args)
+        if args.vision:
+            await eng.vision.start(eng.conn)
+        if plan:
+            result = await execute_until(eng, plan['actions'], args.allow_writes)
+            print(json.dumps(result, ensure_ascii=False))
+            return int(result['status'] != 'completed')
+        await eng.live_sync()
+        state = await eng.live.read()
+        visual = eng.live.visual or {}
+        print(json.dumps(state, ensure_ascii=False), flush=True)
+        deadline = time.monotonic() + args.seconds
+        while (remaining := deadline - time.monotonic()) > 0:
+            if eng.conn.closed:
+                raise RuntimeError('浏览器连接已关闭')
+            state = await eng.live.read(state['cursor'], min(1000, max(1, int(remaining * 1000))),
+                                        visual_since=visual if args.vision else None)
+            visual = eng.live.visual or visual
+            if state.get('events') or state.get('reset') or state.get('visual'):
+                print(json.dumps(state, ensure_ascii=False), flush=True)
+    except (ValueError, RuntimeError, OSError, yaml.YAMLError) as exc:
+        print(f'✗ {exc}', file=sys.stderr)
+        return 2
+    finally:
+        if eng:
+            await eng.close()

@@ -93,3 +93,60 @@ def learn(report):
             if r["status"] == "failed"
         ],
     }
+
+
+def regression_check(folder, site, feature, case_ids=(), reports=()):
+    """同一站点和功能按稳定用例 ID 追踪，手写报告只作提示。"""
+    import re
+
+    if not all(isinstance(key, str) and key.strip() for key in (folder, site, feature)):
+        raise ValueError('需要报告根目录 folder、site 和 feature')
+    for values in (case_ids, reports):
+        if not isinstance(values, (list, tuple)) or any(not isinstance(v, str) or not v for v in values):
+            raise ValueError('case_ids 和 reports 需要字符串数组')
+    root = Path(folder).resolve()
+    if not root.is_dir():
+        raise ValueError('报告根目录不存在')
+    runs, issues, warnings, manual = [], {}, [], {}
+    for file in root.glob('*/quality.json'):
+        try:
+            run = json.loads(file.read_text(encoding='utf-8'))
+            if not isinstance(run, dict) or not isinstance(run.get('cases'), list):
+                raise ValueError('缺少 cases')
+            if run.get('site') == site and run.get('feature') == feature:
+                runs.append(run)
+        except (OSError, ValueError):
+            warnings.append(str(file))
+    for run in sorted(runs, key=lambda r: (str(r.get('run_id', ''))[:15], r.get('started_ns', 0))):
+        for row in run['cases']:
+            if not isinstance(row, dict) or not isinstance(row.get('id'), str):
+                continue
+            key = row['id']
+            if row.get('status') == 'failed':
+                issues[key] = {'id':key, 'name':row.get('name',key), 'risk':row.get('risk','normal'),
+                               'source_run':run.get('run_id')}
+            elif row.get('status') == 'passed':
+                issues.pop(key, None)
+    for name in reports:
+        file = (root / name).resolve()
+        if root not in file.parents or file.suffix != '.md':
+            raise ValueError('手写报告必须是 folder 下的 Markdown 文件')
+        try:
+            lines = file.read_text(encoding='utf-8').splitlines()
+        except (OSError, UnicodeError):
+            warnings.append(str(file.relative_to(root)))
+            continue
+        for line in lines:
+            heading = re.match(r'^#{2,6}\s+(D\d+)\s+(.+)', line)
+            cells = [s.strip() for s in line.strip('|').split('|')]
+            if heading:
+                key, title = heading.groups()
+            elif len(cells) >= 3 and re.fullmatch(r'D\d+', cells[0]):
+                key, title = cells[0], cells[2]
+            else:
+                continue
+            source = str(file.relative_to(root))
+            if heading or (source, key) not in manual:
+                manual[source, key] = {'report':source, 'ref':key, 'title':title[:150]}
+    return {'runs':len(runs), 'unresolved':list(issues.values()), 'missing':[k for k in issues if k not in case_ids],
+            'manual_review':list(manual.values()), 'unreadable':warnings}

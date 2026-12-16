@@ -7,7 +7,7 @@ import re
 import subprocess
 from urllib.parse import urlsplit
 
-from .cdp import LEGACY_ENDPOINT, CDPError, CDPPermissionError, list_targets, page_targets, pick_target
+from .cdp import LEGACY_ENDPOINT, CDPError, CDPPermissionError, CDPUnavailable, list_targets, page_targets, pick_target
 
 
 _CHROMIUM = re.compile(r"(?:^|/)(?:Google Chrome(?: Beta| Canary| Dev)?|Chromium|Microsoft Edge(?: Beta| Dev)?|"
@@ -121,10 +121,10 @@ def resolve_browser(explicit: str | None, session: dict, profile: str, match: st
         endpoints = "、".join(endpoint for endpoint, _ in discovered)
         raise CDPError(f"多个 Chromium 调试端点符合条件（{endpoints}）。用 --endpoint 指定要接管的浏览器。")
     if running:
-        raise CDPError(f"已连接 CDP（{'、'.join(running)}），未找到匹配的页面标签（match={match!r}）。"
+        raise CDPUnavailable(f"已连接 CDP（{'、'.join(running)}），未找到匹配的页面标签（match={match!r}）。"
                        "用 aitest open <url> 打开目标站点，或检查 --match。")
     attempted = "、".join(endpoint for endpoint, _ in candidates)
-    raise CDPError(f"未找到可连接的 Chromium CDP 端点（已检查 {attempted}）。"
+    raise CDPUnavailable(f"未找到可连接的 Chromium CDP 端点（已检查 {attempted}）。"
                    "先运行 aitest chrome，或用 --endpoint 指定已开启调试的端点。")
 
 

@@ -4,8 +4,6 @@ from __future__ import annotations
 import asyncio
 import json
 import math
-import sys
-import os
 import time
 
 from .contracts import check_api, validate_json, schema_validator
@@ -131,25 +129,19 @@ async def _run_sub(engine, steps, label: str) -> list[str]:
 
 async def _await_feedback(engine, timeout: float = 1.5) -> dict:
     """提交后等"提示语/行内报错"出现（最多 timeout 秒），避免固定 sleep 的抖动。"""
-    d: dict = {}
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        await asyncio.sleep(0.1)
+    deadline = time.monotonic() + timeout
+    while True:
         try:
-            d = await engine.dump()
-        except Exception:
-            continue
-        if os.environ.get("AITEST_DEBUG"):
-            print(f"      [debug] poll +{time.time() - (deadline - timeout):.2f}s errors={d.get('errors')} notif={d.get('notifications')}",
-                  file=sys.stderr)
-        if d.get("errors") or d.get("notifications") or d.get("messages"):
-            return d
-    if not d:
-        try:
-            d = await engine.dump()
-        except Exception:
-            d = {}
-    return d
+            state = await engine.state()
+            if any(state.get(k) for k in ('errors', 'notifications', 'messages')):
+                break
+        except RuntimeError:
+            pass  # 导航时上下文短暂失效
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        await engine.wait_change(min(remaining, .25))
+    return await engine.dump()
 
 
 BROWSER_ACTIONS = {"goto", "click", "open", "fill", "select", "filter", "submit", "cancel", "esc", "upload", "js",

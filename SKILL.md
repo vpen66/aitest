@@ -9,9 +9,16 @@ description: 用 aitest 在授权的真实浏览器中测试页面、表单、�
 
 ## 先选择最短路径
 
+- 复测前用 `regression_check` 核对 `folder`、`site`、`feature` 和 `case_ids`。手写报告用 `reports` 传目录内相对路径。逐项核对 `missing`、`manual_review` 和 `unreadable`，不要把没有复测的旧缺陷标成已修复。
+- 已获授权且可安全修改的文本字段，优先一次调用 `field_validation` 测完整组边界。检查每项 `input_matched`、`ok`、`restore` 和 `writes`。自动保存、提交和跨页面验证需按写场景安排回查、清理。
+- 无人值守可预先配置 `mcp-serve --auto-start-url <授权网址>` 或 `chrome --headless`。遇到 `render_blocked` 先检查动画、遮挡及环境，保留未测项，禁止直接重放写操作。
+
 - 已知场景用 `run_scenario` 或 `aitest run`。查 `.aitest/` 对应站点的 workflows、scenarios 和 knowledge。增量回归用 `run --suite … --changed BASE --list` 先看范围。
-- 探索新页面优先用 `inspect_feature` 拿结构、接口和快照编号。后续 `since` 只取差异。短引用只用于紧接着的单次 `act`，如 `{"action":"click","ref":"b1","snapshot_id":1}`。页面变动后重新定位。稳定步骤用中文业务名称。
-- 一屏已知操作合并为一个 `batch`。动作已返回状态，避免重复 `page_state`。使用 `wait_for` 等目标请求或控件，使用 `expect` 验证业务结果。
+- MCP 探索第一步用 `live_state {}` 看当前状态，后续 `{"delta":true}` 取增量，`{"wait_ms":1500}` 自动等待变化。字段、按钮、页签和校验优先用 `query_ui`，需要值时显式加 `values`。
+- 把同一流程的点击、填选、条件检查 `check` 和结果查询 `query_ui` 合成一次 `execute_until`，例如 `{"actions":[{"click":"新增","wait_for":{"layer":"新增商品"}},{"fill":{"名称":"示例","数量":1}},{"select":{"类别":"水果"}}]}`。预期校验写 `expect.error` 或 `wait_for.error` 的明确文案。预期 HTTP 4xx 时，在同一步附 `response` 的 `method`、`path_exact` 和 `status`。`paused` 时读 reason 和 events，先回查可能已发送的写请求，禁止直接重放。`allow_writes=false` 不能阻止点击产生写入。
+- 需要详细结构、接口和短引用时用 `inspect_feature`，它的 `since` 只接受数字快照编号。短引用只用于紧接着的单次 `act`，如 `{"action":"click","ref":"b1","snapshot_id":1}`。页面变动后重新定位。稳定步骤用中文业务名称。
+- 仅在需要视觉证据时用 `execute_until` 的 `vision=auto`。动态画面可用 `live_state` 的 `vision=stream` 开启本地检测，直接调 `live_frame {}`，自动等待首帧，后续默认裁剪并返回区域坐标。`unchanged=true` 复用上次画面，不必补调截图。仅需整页布局时传 `mode=full`。结束后 `vision=off`。不要每步截图或重复 `page_state`。
+- 同名按钮先用 `table` 确认行，再用 `execute_until` 的 `{"click":{"text":"查看","row":"唯一行文本"}}`。还可用 `role`、`scope`、`context`、`row_exact` 消除歧义，不用 `first` 猜测目标。请求记录用 `network`，布局用 `layout`。已有脚本或专用工具无法覆盖的混合操作再用 `batch`。避免用 JS 读取凭据、猜接口或用固定等待猜页面状态。
 - 整个功能优先读 [测试计划](references/planning.md)。先收集验收依据，建立测试点和预期，再用 `plan_tests` 和 `execute_plan`。MCP 以 `plan` 传对象或以 `path` 传文件。首次运行可用 `aitest doctor --offline` 核对本机能力。
 
 ## 按测试人员的思路工作
@@ -21,7 +28,7 @@ description: 用 aitest 在授权的真实浏览器中测试页面、表单、�
 3. 探索过程中用新出现的界面和失败证据补充状态图。只在授权范围内执行已检查的转换。独立数据和浏览器才并行。不得为了提升通过率降低断言或重放未知结果的提交。
 4. 涉及写入先验证前置记录和恢复路径。写场景声明 `mutates: true`，配置具体 `rollback` 或 `cleanup`，重要数据追加 `verify_cleanup`。临时写必须恢复。不可逆或需保留的数据仅在用户明确授权后操作，注明残留。原始 batch、JS、API 和点击也可能写入。
 5. 对成功写入按业务键查详情、刷新核对。对失败先看 `diagnose_failure` 和 `get_evidence`。若已发送写请求、连接中断或结果不明确，先只读回查。HTTP 200、成功提示、数据库直查各自说明的范围不同。保留原始断言和复现步骤。
-6. 汇报实际执行、未测、证据不足、疑似问题、已确认缺陷和清理结果。列出对业务的影响和证据路径。`coverage` 只统计计划内测试点。用 `metrics` 区分服务端耗时、调用次数与模型端的等待。
+6. 汇报实际执行、未测、证据不足、疑似问题、已确认缺陷和清理结果。列出对业务的影响和证据路径。`coverage` 只统计计划内测试点。用 `metrics.timing` 区分工具忙碌、调用间隔、接管、CDP 往返与动作检查耗时。用 `metrics` 看服务端耗时、JS 批次占比、平均计划长度、暂停原因和图片字节数，模型端等待另计。
 
 ## 按需查阅
 

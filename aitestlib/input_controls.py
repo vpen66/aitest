@@ -57,8 +57,12 @@ class InputControls:
           const A = window.__ait;
           let root = o.scope === 'layer' ? A.layer() : (o.scope === 'auto' ? A.layer() || document : document);
           if (o.context) {{
+            const scope = root;
             root = A.context(o.context);
             if (!root) return JSON.stringify({{err: 'no-context'}});
+            if (o.strict && o.scope === 'auto' && scope !== document &&
+                !A.within(root.host || root.defaultView?.frameElement || root, scope))
+              return JSON.stringify({{err:'outside-layer'}});
           }}
           if (o.row) {{
             const layer = o.scope === 'page' ? A.layer() : null;
@@ -189,7 +193,8 @@ class InputControls:
         return loc
 
     async def fill(self, label: str, value: str, row: str | None = None, *,
-                   selector: str | None = None, context: list[str] | None = None, scope: str | None = None) -> dict:
+                   selector: str | None = None, context: list[str] | None = None, scope: str | None = None,
+                   native_only: bool = False) -> dict:
         """填值：默认走**真实键盘**（antd InputNumber 不认原生 setter），并回读校验。
 
         row 给了就用行作用域定位（自定义行布局：`{row: 日额度, value: 300}`）。
@@ -246,7 +251,7 @@ class InputControls:
         if not matches(got):
             await asyncio.sleep(0.075)
             got = await self.ev(read)
-        if not matches(got):
+        if not matches(got) and not native_only:
             # 兜底：带掩码/受控的输入框不吃 insertText 时退回原生 setter
             await self.ev(f"""(() => {{
               const c = {expr};

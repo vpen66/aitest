@@ -1,16 +1,42 @@
 # aitest
 
-让 agent 像人一样**看页面、点页面**的浏览器测试 CLI。
+**aitest 是面向 AI Agent 的事件驱动浏览器测试工具**，提供 Python CLI、MCP 服务和 Agent Skill。
 
-它不要求改造被测应用，也不需要你先写选择器：通过 CDP 接管**已登录的真实浏览器**，
-以「意图」为动作单位（`open 张三 编辑`），以「结构化文本」为回读单位（列/行/字段/提示语），
-并把每一步产生的请求、响应、截图挂成常驻证据。
+通过 Chrome DevTools Protocol（CDP）接管已登录的浏览器，或启动独立的无头 Chrome。用页面上的字段名和按钮文字安排操作，aitest 在本地连续执行，监听弹窗、校验提示、路由和请求变化。常规交互默认不截图，遇到意外状态会暂停并返回现场。
 
-[下载发行版](https://github.com/vpen66/aitest/releases/latest) · [MCP 配置](#接入-mcp) · [测试计划](references/planning.md) · [反馈问题](https://github.com/vpen66/aitest/issues)
+[安装](#从-github-安装) · [实时感知](#实时感知与短计划) · [无人值守](#无人值守浏览器与回归检查) · [MCP 配置](#接入-mcp) · [测试计划](references/planning.md) · [反馈问题](https://github.com/vpen66/aitest/issues)
+
+| 要完成的任务 | 推荐入口 |
+|---|---|
+| 观察页面变化、定位控件 | `aitest live` 或 MCP `live_state`、`query_ui` |
+| 连续填表并检查结果 | `aitest live --file` 或 MCP `execute_until` |
+| 验证必填、长度和非法字符 | MCP `field_validation`，默认恢复并回读原值 |
+| 检查弹窗、下拉框或图表 | 开启画面流后调用 `live_frame`，自动选择变化区域 |
+| 回放场景、核对历史漏测 | `aitest run`、`aitest execute` 或 MCP `regression_check` |
 
 ## 从 GitHub 安装
 
-需要 Python 3.10 或以上版本，浏览器测试需要本地 Chrome、Chromium 或 Edge。安装了 [uv](https://docs.astral.sh/uv/getting-started/installation/) 的用户可以直接运行以下命令。
+需要 Python 3.10 或以上版本和本地 Chrome、Chromium 或 Edge。
+
+### 使用 main 分支的新功能
+
+实时感知、成组字段校验和托管无头浏览器需要本仓库的源码版。请在虚拟环境中安装，并让 MCP 客户端使用该环境里的 `aitest` 可执行文件。
+
+```bash
+git clone --branch main https://github.com/vpen66/aitest.git
+cd aitest
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e .
+aitest doctor --offline
+aitest live --help
+```
+
+Windows PowerShell 可用 `py -m venv .venv` 创建环境，再用 `.\.venv\Scripts\Activate.ps1` 激活。已有源码目录时从创建环境或安装这一步开始。`doctor --offline` 的 `tools` 应包含 `live_state`、`execute_until`、`field_validation` 和 `regression_check`。
+
+### 安装 v0.2.0 发行版
+
+只需 v0.2.0 功能时，可使用 [uv](https://docs.astral.sh/uv/getting-started/installation/) 安装对应的 wheel。该发行包不含上面的实时工具。
 
 ```bash
 uv tool install https://github.com/vpen66/aitest/releases/download/v0.2.0/aitest-0.2.0-py3-none-any.whl
@@ -33,7 +59,7 @@ aitest dump --match example.com
 ### 让 AI 客户端使用
 
 1. 在客户端添加本地 stdio MCP 服务，命令使用 `aitest` 的绝对路径，参数为 `mcp-serve`。macOS/Linux 使用 `command -v aitest` 查看路径，Windows 使用 `where.exe aitest`。
-2. 下载 [Agent Skill](https://github.com/vpen66/aitest/releases/download/v0.2.0/aitest-skill-v0.2.0.zip)，将其中的 `aitest` 目录及其 `references/` 一并放入客户端的 skills 目录。首次安装前 `doctor` 显示 `skill_status: missing` 属于正常情况。
+2. 源码版按 [Agent Skill 安装说明](#作为-agent-skill-使用) 链接同一份 `SKILL.md` 和 `references/`。v0.2.0 用户可下载[对应的 Skill 压缩包](https://github.com/vpen66/aitest/releases/download/v0.2.0/aitest-skill-v0.2.0.zip)。首次安装前 `doctor` 显示 `skill_status: missing` 属于正常情况。
 3. 重新加载客户端，尝试让 AI 只读分析当前页面并列出候选测试点。只使用 CLI 时可以跳过客户端配置。
 
 下文 `examples/` 下的命令在[源码仓库](https://github.com/vpen66/aitest)根目录执行。
@@ -66,28 +92,32 @@ aitest trend --reports .aitest/reports
 
 ```bash
 python3 -m unittest discover -s tests -q
+python3 tests/benchmark/unattended.py
 python3 tests/benchmark/run.py
 ```
 
 基准使用临时本地 HTTP 订单页、内存记录和隔离的无头 Chrome。运行正常和预置缺陷两组用例，检查失败动作和诊断、写入后清理、真实 stdio MCP、短引用、两套浏览器身份和错误身份拦截。计时对照使用同一版引擎分别指定旧的 1.2 秒等待和默认自适应等待。基准报告保存在 `.aitest/reports/benchmark/`。结果反映给定测试用例的检测能力，未衡量大模型自主发现缺陷的比例。
 
-## 心智模型
+`unattended.py` 通过真实 stdio MCP 启动临时无头 Chrome，验证语义裁剪、字段边界、原值恢复和进程清理。两套浏览器基准都只使用本机回环地址。
+
+## 工作原理
 
 ```
 测试 = 期望 × 观测 求差
 
 期望  ← 写在 scenario.yaml 里（来自契约 / PRD / 版本 diff / 黑盒实验）
-观测  ← aitest 常量采集（DOM 语义 + 请求响应体 + 截图）
+观测  ← 持续采集 DOM 语义和请求响应，按需读取画面
 执行  ← 意图级动作（点 / 填 / 选 / 开行 / 提交），不是坐标原语
 ```
 
-三条设计原则：
+日常操作围绕三个原则展开。
 
-1. **意图级动作**：`open 张三 编辑`，而不是「计算坐标 → mousedown → mouseup」。
-2. **结构化回读**：返回列 / 行 / 表单值 / 错误 / 提示语文本，不靠截图猜。
-3. **证据常驻**：每个动作自动挂上「本步产生的请求 + 提示语 + 失败截图」。
+1. **按意图操作**。用 `open 张三 编辑` 指定业务对象和操作。
+2. **按需回读**。优先读取控件、表格和提示语，视觉检查时再取图。
+3. **保留证据**。场景报告关联本步请求、提示语和失败截图。
 
-已知路径由执行器在一次 CDP 连接内跑完。Agent 用 `batch` 探索未覆盖的分支，用 `run` 或 MCP `run_scenario` 回放整条场景。执行器根据页面和请求证据判断成败，遇到首个失败时把步骤、路由和证据交回 Agent。
+探索时先用 `live_state` 确认当前页面，再用 `execute_until` 执行一组可预测的动作。稳定流程可保存为 YAML，用 `run` 或 MCP `run_scenario` 回放。遇到暂停或超时，先回查已经发送的请求，避免重复提交。
+
 ## 快速开始
 
 前置：Python 3.10+；一个 Chromium 内核浏览器（Chrome / Edge / Chromium / Brave 均可）。
@@ -157,11 +187,13 @@ aitest env --offline                                      # 只读本地元数�
 |---|---|
 | `aitest attach` | 接管浏览器并打印当前页 |
 | `aitest open <url>` | 开新标签页并接管（没有目标页时用） |
-| `aitest chrome [--port 0] [--url ...] [--no-sandbox]` | 定位并启动带调试端口的浏览器（跨平台）；失败时打印 Chrome 日志与原因 |
+| `aitest chrome [--headless] [--port 0] [--url ...]` | 启动带调试端口的浏览器，可选无头模式 |
 | `aitest env` | 打印会话/登录态位置：HOME、endpoint、profile、上次接管的标签页 + 可复制的 export 行 |
 | `aitest dump [--json]` | 结构化回读当前页面 |
-| `aitest act <click\|fill\|select\|goto> ...` | 执行单个动作（**只用于调试**；一屏动作用 `batch`） |
+| `aitest act <click\|fill\|select\|goto> ...` | 执行单个动作（**只用于调试**；探索用 `live`） |
 | `aitest batch [--file <路径>]` | 从 UTF-8 文件或 stdin 读多行命令，一次连接连续执行 |
+| `aitest live [--seconds 30] [--vision]` | 输出初始状态和变化事件，`--vision` 额外检测画面变化 |
+| `aitest live --file <计划.yaml>` | 执行短计划，出现异常即暂停并返回现场 |
 | `aitest env [--offline]` | 检查浏览器连接，或离线查看发现的候选与来源 |
 | `aitest find <关键词>` | 查当前页面或弹层的可见控件，返回少量结构化命中 |
 | `aitest options <字段> [--search 关键词]` | 打开下拉，查看当前渲染的候选项 |
@@ -178,7 +210,7 @@ aitest env --offline                                      # 只读本地元数�
 | `aitest api <METHOD> <path> [--body JSON]` | 指定或按精确路径解析来源后调用接口 |
 | `aitest shot [路径] [--selector CSS]` | 截图（可只截某个元素） |
 | `aitest clean [--older-than 天数 \| --run-id 编号] [--apply]` | 预览或清理项目的截图和临时文件 |
-| `aitest mcp-serve` | 以 MCP server 方式运行（stdio） |
+| `aitest mcp-serve [--auto-start-url <URL>]` | 启动 stdio MCP 服务，可按需创建独立无头浏览器 |
 
 `--endpoint`（省略时自动发现）和 `--match`（按 url/title 子串选标签页）
 是全局参数，写在子命令前后都行。
@@ -307,11 +339,125 @@ aitest run --suite .aitest/generated/purchase --workers .aitest/workers.yaml \
 - 写场景声明 `mutates: true`、`cleanup` 或 `rollback`，并用 `worker_vars` 列出决定测试数据归属的变量。每个 worker 为这些变量提供不同的值，并覆盖场景默认变量。运行时还会注入每条用例独有的 `${aitest_run_id}`，可用于新建数据的标记。请让 worker 使用互不重叠的数据，并在一次套件运行期间独占这些标签页。
 - 并行场景的截图按运行和场景分目录。出现回滚失败、清理失败或非预期写入时，对应 worker 停止领取新用例。输出包含运行编号、各场景结果和失败位置。
 
-## batch：默认工作方式（一屏一次）
+## 无人值守浏览器与回归检查
 
-**一屏动作写成一个 batch 一次跑完**，而不是一个动作一次往返。原因很直接：一次往返 =
-一次模型思考（10–20s），而工具执行一步只要 1–2s —— 往返次数才是总耗时的主因。
-判据是"下一步要不要看结果才知道怎么点"：不要，就全塞进一个 batch；要，只在分叉点拆两个。
+已有浏览器可以继续接管。希望独立运行时，可选用以下两种启动方式。
+
+```bash
+./aitest chrome --headless --port 0 --url https://example.com
+./aitest mcp-serve --auto-start-url https://example.com
+```
+
+第一条使用 CLI 配置的 profile，关闭浏览器后可复用登录态。第二条在首次浏览器操作时创建独立临时 profile，核对目标站点，就绪后接管。MCP 正常退出时会关闭自建进程并清理临时目录。也可以在 MCP 客户端配置 `AITEST_AUTO_START_URL`。自动启动与 `--endpoint`、`AITEST_ENDPOINT`、`--match` 互斥。使用授权 HTTP(S) 测试地址，新会话需要自行完成登录。无头模式减少窗口和后台节流依赖，无法保证系统休眠时继续执行。`render_blocked` 提示检查动画和遮挡。
+
+### 一次验证多个字段边界
+
+在已经打开的表单中调用 MCP `field_validation`。输入可能触发页面自动保存，请确认测试范围。
+
+```json
+{
+  "field": "产品名称",
+  "cases": [
+    {"value": "", "expect": "required"},
+    {"length": 1, "expect": "invalid"},
+    {"length": 30, "expect": "valid"},
+    {"length": 31, "expect": "invalid"},
+    {"value": "<b>测试</b>", "expect": "invalid", "error": "不能包含 HTML"}
+  ],
+  "restore": true
+}
+```
+
+每组针对一个可编辑文本字段，最多 30 个用例。`length` 生成指定数量的 A，最大 4096。用真实输入和回读检查即时校验，默认额外观察 300ms，可用 `settle_ms` 调整。`required` 只接受空白输入，判定依据是字段无效状态。需要区分错误原因时加 `error` 匹配文案。输入未被完整接受时 `input_matched=false`，需复核。工具不会主动提交表单，默认恢复并回读原字段值。发生意外写请求、页面切换或目标丢失时暂停，`restore=blocked` 需回查。`verified` 仅证明页面字段值恢复。提交、持久化验证和服务端清理使用 `run_scenario` 或 `execute_plan`。
+
+### 回归记忆
+
+`regression_check` 离线读取 `folder` 下的 `*/quality.json`，按 `site`、`feature` 和稳定用例 ID 汇总尚未通过复测的失败。`case_ids` 传入本轮计划的 ID。`missing` 标出遗漏项。`reports` 可额外传入目录内的 Markdown 相对路径，支持 `### D1 标题` 和缺陷表格。`manual_review` 按文件和编号去重，跨报告同号不会自动合并。`unreadable` 表示无法读取的文件。
+
+```json
+{"folder":".aitest/reports","site":"test","feature":"系统设置","case_ids":["brand-limit"],"reports":["previous/report.md"]}
+```
+
+`execute_plan` 和 CLI `execute` 指定 `site`、`feature` 后自动检查同一输出目录中的结构化历史。遗漏的历史失败计为 `pending`，结论为 `review`。同一测试点后续复测通过，才从未解决记录中移除。手写报告只提供复查线索。
+
+## 实时感知与短计划
+
+接管后，观察器持续记录主文档里的弹层、可见控件、加载状态、输入、提示和 XHR/Fetch 事件。默认不截图。MCP 会话在工具调用之间继续观察，CLI 在命令退出后停止。重启旧版 MCP 服务即可加载新工具。
+
+```bash
+./aitest live --match '商品管理' --seconds 30
+./aitest live --match '商品管理' --file .aitest/live.yaml
+```
+
+将以下示例保存为 `.aitest/live.yaml`，根据实际页面调整。MCP `execute_until` 接受相同结构的 JSON 对象。
+
+```yaml
+actions:
+  - click: 新增
+    wait_for: {layer: 新增商品}
+  - fill: {商品名称: 示例商品, 数量: 1}
+  - select: {商品分类: 水果}
+  - click: 取消
+    wait_for: {layer: false}
+```
+
+每次 1–50 步，每步一个 `click`、`hover`、`fill`、`select`、`press`、`esc`、`submit`、`cancel`、`radio`、`switch`、`paginate`、`check` 或 `query_ui`。`fill` 和 `select` 可一次传多个字段。按输入顺序展开后最多 50 步，每个字段都检查异常，整组条件在最后一个字段之后检查。`planned` 和 `completed` 均按展开后的步数统计。`wait_for` 等条件，`expect` 在页面稳定后核对结果。`timeout` 默认 3 秒，分别限制条件等待和稳定等待，MCP 整体 `timeout_seconds` 默认 45 秒。遇到异步加载要写清就绪条件，短暂安静不能证明业务完成。
+
+计划中用 `check` 等待只读条件，用 `query_ui` 收集页面信息。结果 `observations` 标注展开后的步骤号。查询不会自动读取字段值。选择同名目标时，`click` 和 `hover` 支持 `text`、`role`、`scope`、`context`、`selector`、`row`、`row_exact` 和 `exact`。`context` 是逐层定位的 CSS 数组，`row_exact` 匹配整行文字。目标不唯一时暂停，不任取第一项。
+
+```yaml
+actions:
+  - click: {text: 查看, role: button, scope: page, row: 示例企业}
+    wait_for: {layer: 企业详情}
+  - check: {text: 企业名称}
+  - query_ui: {include: [fields, validation, buttons]}
+  - click: {text: 关闭, scope: layer, role: button}
+    wait_for: {layer: false}
+```
+
+独立的 `{"wait_for":{"route_not":"/login"}}` 会合并进前一条尚无等待条件的操作，否则按只读 `check` 执行。`route_not` 要求路由非空且不含指定文本。
+
+负向测试可写 `{"click":"检查","wait_for":{"error":"金额无效"}}`。`wait_for.error` 等待本步提示，`expect.error` 在稳定后核对本步事件，两者都支持非空文本或列表，按子串匹配。瞬时提示也能判定，旧提示无法证明本次操作成功。额外出现的校验错误仍会暂停。表单仍有校验错误时可填选修正或取消。
+
+若预期后端拒绝，需在触发动作的同一步声明 `response.method`、具体的 4xx 状态与 `error` 文案。建议指定 `path_exact`，多来源时加 `origin`。本步只能有一个匹配的请求，接口和文案都要满足。其他请求失败、传输错误、5xx 以及意外写入仍会中止。下面的 PUT 示例仅适用于已授权的测试环境，需另行开启写入许可。
+
+```yaml
+actions:
+  - click: 检查
+    wait_for:
+      response: {method: PUT, path_exact: /validate, status: 400}
+      error: 金额无效
+```
+
+新弹层和站内路由变化需要显式声明 `layer` 或 `route` 条件。整页跳转、意外弹层、未声明的校验错误、非预期 HTTP 4xx/5xx 或网络失败会暂停计划。`status=paused` 时先看 `reason`、`events` 和 `state`，`completed` 只统计通过检查的步骤，当前动作可能已执行。CLI 完成返回 0，暂停返回 1。HTTP 200 的业务错误仍需显式断言。
+
+**写操作需要事先授权。** `submit` 需要 `--allow-writes` 或 MCP 的 `allow_writes=true`。普通点击、按键和输入也可能写入。默认检测到非 GET/HEAD/OPTIONS 的 XHR/Fetch 后停止后续动作，无法撤销已发出的请求。暂停或超时后先只读回查，切勿直接重跑。需要回滚或清理的场景用 `run_scenario`。
+
+### MCP 增量读取和视觉模式
+
+- 调用 `live_state {}` 获取当前状态与 `cursor`，用 `{"delta":true}` 续读，或只传 `{"wait_ms":1500}` 等下一批事件，最长 8 秒。首次直接等待从调用时开始。显式传 `since` 独立读取历史，不移动自动游标。每次最多返回 40 条，`more=true` 时继续读取。连接内保留最近 256 条业务事件。视觉变化单独合并在 `visual`，不会占用业务队列、推进业务游标或打断业务等待。游标过期或重连时返回 `reset=true` 和当前状态。计划结果只附最近 16 条，可从它的 `since` 读取过程。
+- `query_ui {}` 获取可见字段、按钮、页签、弹层、加载与校验状态。`scope` 默认 `active`，也可传 `page` 或 `layer`。`query` 按名称或提示文本过滤，`limit` 默认每类 24 条，最多 50 条。`include` 可选 `fields`、`values`、`buttons`、`tabs`、`dialogs`、`options`、`validation`、`loading`。例如 `{"query":"商品","include":["values","validation"]}`。默认不返回输入值。显式读取时按类型、名称和标签等特征遮蔽密码、密钥等字段，标记 `redacted`。自定义命名可能漏识别，按需选择范围。
+- `execute_until` 默认 `vision=off`。显式传 `"vision":"auto"` 后，仅在未知状态、意外页面弹层或未就绪时尝试附一张 JPEG。截图可能包含页面敏感数据。
+- 对 Canvas 或动画，调用 `live_state {"vision":"stream"}` 开启本地画面检测。直接调用 `live_frame {}`，首帧最长等待 2 秒，`wait_ms` 可调至 0–8000 毫秒。首张返回全图，后续合并上次取图以来的变化区域。覆盖面积达到 75% 或裁剪后数据没有变小时返回全图。返回的 `frame` 是画面编号，`size` 是原图宽高，`box` 是裁剪区域的左、上、右、下边界。默认模式重复读取相同帧仅返回 `unchanged=true` 和元数据。仅需全图或最近一次变化时分别指定 `mode=full` 或 `mode=region`。旧参数 `crop` 仍可使用，不能与 `mode` 同传。调用 `live_state {"vision":"off"}` 停止并释放缓存。CLI `--vision` 仅输出变化范围，不保存图片。
+- 画面流只缓存最近的关键帧，缩略图比较可能忽略细小变化。页面事件会合并，提示文本和按钮名可能包含业务信息。观察器不读取输入值，不在事件流里记录请求体、请求头或查询参数。精确检查表格、嵌套组件或业务数据时使用 `inspect_feature`、`table` 和场景断言。
+
+### 连接恢复
+
+MCP 首次接管遇到端点或页面暂未就绪时，间隔 200、500、1000 毫秒最多重试三次，受工具总超时限制。权限拒绝和多个候选端点的歧义直接返回。已建立的连接断开后，下一次页面操作会重新接管并核对端点和标签页 ID。目标改变时停止操作。浏览器仍需事先启动，断线前发出的操作不会自动重放。重连后需重新开启画面流。
+
+### MCP 使用统计
+
+`metrics` 保留 `calls`、`ms` 和 `bytes`。计数范围为当前 MCP 服务进程。`field_validation` 返回分组数、用例数、实际执行与通过数以及已核对恢复的组数。`vision.semantic` 统计语义裁剪次数。首帧后自动取图优先选择可见下拉、校验区域或顶层弹窗，定位不稳定时回退像素变化。图片附带的 `source` 指明区域来源。
+
+- `js.batch_pct` 是提交的 `batch` 中含 `js` 命令的批次百分比，`commands` 统计这些脚本中的 JS 命令行数，包括中途停止后未执行的行。
+- `plans` 统计有执行结果的 `execute_until`，含展开后步数分布 `lengths`、平均长度 `average_length`、完成步数 `completed_steps` 和暂停原因 `pause_reasons`。参数拒绝、客户端取消和整体超时只计入工具调用。
+- `timing.elapsed_ms` 是从首次调用到统计时的时间跨度。`busy_ms` 合并并发调用覆盖的时间，`idle_gap_ms` 是没有 MCP 调用在运行的间隔，可能包含模型推理、其他工具和人工等待。`tool_sum_ms` 是各工具耗时之和，并发时会重叠。
+- `attach_ms` 包含接管及重试，`attach_retries` 和 `recoveries` 分别统计重试和恢复次数。`cdp_ms` 统计接管后 CDP 命令往返累计耗时，按命令查看 `cdp_by_method_ms`。`action_ms` 和 `check_ms` 是已有结果的短计划内操作与检查耗时。这些指标彼此有重叠，不能直接相加。`cursor_resets` 统计重置次数。
+- `vision.unchanged` 记录跳过的重复帧，`return_pct` 是返回图片 Base64 字节占工具返回数据的比例。`vision` 统计 `live_frame` 和 `vision=auto` 返回的全图数、裁剪数及 Base64 字节数。`saved_base64_bytes` 是同批图片全图与实际返回大小的差额，不含本地画面流或落盘截图。
+
+## batch 兼容已有脚本与混合命令
+
+对于已有脚本或 `live` 尚未支持的混合命令，把连续可预测的动作组合成一个批次，在需要重新判断的地方结束。
 
 在需要审批的宿主中，把下面的意图写入 UTF-8 文件，用 `aitest batch --file <命令文件> --match <目标>` 运行。下方 stdin 示例适合人工终端。
 
@@ -689,6 +835,7 @@ aitest clean --run-id 20261119-102543-purchase-orders-readonly --apply
 | `AITEST_HOME` | 会话缓存目录，默认 `~/.aitest`（Windows：`%USERPROFILE%\.aitest`）；只读 HOME/沙箱下设为可写目录 |
 | `AITEST_PROFILE` | Chrome profile 目录，默认 `<AITEST_HOME>/chrome-profile`；指向 `~/.aitest/chrome-profile` 可让所有项目共用登录态 |
 | `AITEST_ENDPOINT` | 固定 CDP 端点，命令行 `--endpoint` 优先 |
+| `AITEST_AUTO_START_URL` | MCP 首次接管时启动独立无头浏览器，与 `AITEST_ENDPOINT` 互斥 |
 | `AITEST_SITE` | 产物站点名，等价于 `--site`；未设置时看 `.aitest/aitest.json` 和页面 origin |
 | `AITEST_BROWSER` | 浏览器可执行文件路径，`aitest chrome` 会用它，跳过自动查找 |
 | `AITEST_FULL` | 设为非空关闭长输出截断（CI/本地调试用） |
@@ -705,8 +852,7 @@ aitest clean --run-id 20261119-102543-purchase-orders-readonly --apply
 | **Skill** | agent 按手册自主操作 | 把 `SKILL.md` 和 `references/` 一起安装 | 「帮我测一下这个页面」 |
 | **MCP** | 客户端把动作当工具调 | `aitest mcp-serve`（stdio） | 在 DSH / Claude Desktop / Cursor 里直接点页面 |
 
-三者共用同一个浏览器会话和同一份实现。Skill 不提供新能力，只是把「先 dump 一次、
-一屏一个 batch、写操作要回滚、断言标来源」教给 agent；MCP 则把动作包装成工具。
+三者共用同一套浏览器操作实现。Skill 指导 agent 选择工具、安排回滚和标明断言来源，MCP 将操作提供给客户端。
 
 ## 作为 Agent Skill 使用
 
@@ -749,7 +895,7 @@ ln -sfn "$(pwd)/references" ~/.claude/skills/aitest/references
 
 ### 验证与触发
 
-- 新会话里问「当前浏览器在哪个页面」或「用 aitest 测一下登录页」，agent 应先 `dump` 再动作。
+- 新会话里问「当前浏览器在哪个页面」或「用 aitest 测一下登录页」，用 MCP 时 agent 应先调 `live_state`，用 CLI 时可先运行 `aitest live --seconds 0`。
 - 没触发时，直接说「用 aitest 这个 skill」；或先 `aitest attach` 确认浏览器已接管。
 - Skill 只是说明书：CLI / MCP 没配好时，它一样会卡在 `aitest attach`。
 
@@ -766,7 +912,7 @@ agent：aitest attach → dump → explore/probe/contract → 生成场景 → r
 ## 接入 MCP
 
 MCP 把同一套能力暴露成工具，客户端可以直接调用，不用让模型敲命令行。
-前提是浏览器已经带调试端口在跑（`aitest chrome`）：MCP 只负责接管，不负责启动浏览器。
+默认接管已经带调试端口运行的浏览器。也可通过 `--auto-start-url` 显式启用独立无头浏览器。
 
 ```bash
 aitest mcp-serve          # stdio，行分隔 JSON-RPC
@@ -774,13 +920,19 @@ aitest mcp-serve          # stdio，行分隔 JSON-RPC
 
 | 工具 | 作用 |
 |---|---|
-| `batch` | **首选**：一次执行多条意图命令（一屏一次），返回自带一行状态 |
+| `batch` | 兼容已有命令脚本和混合控件批次 |
 | `act` | 单个意图动作（**调试/兜底**；返回同样自带一行状态，不必再补 `page_state`） |
 | `page_state` | 结构化回读当前页（路由/表格/表单/提示语）；只在要字段明细/表格内容时调 |
 | `run_scenario` | 跑 YAML 场景（断言、回滚门禁、报告）；稳定场景用它，别用 `batch` 重放 |
 | `api` | 指定或按精确路径解析来源后调用接口 |
 | `shot` | 截图 |
 | `inspect_feature` | 获取短引用、快照或 `since` 之后的变化 |
+| `live_state` | 读取连接内状态或事件增量，可控制画面流 |
+| `query_ui` | 按区域、类别和名称查询控件与校验，按需读取字段值 |
+| `live_frame` | 按需读取最新 JPEG 或变化区域 |
+| `execute_until` | 在本地连续执行动作，出现计划外状态立即暂停 |
+| `field_validation` | 连续验证单字段的即时校验，恢复并回读原值 |
+| `regression_check` | 复查历史失败、计划遗漏及手写报告中的缺陷 |
 | `plan_tests` | 传最近的 `snapshot_id` 只生成候选点，或用 `path` / `plan` 预检计划 |
 | `execute_plan` | 一次调用执行已确认的步骤，输出独立报告目录 |
 | `verify_persistence` | 只读 GET 核对指定业务字段或已删除状态 |
@@ -788,9 +940,7 @@ aitest mcp-serve          # stdio，行分隔 JSON-RPC
 | `coverage` / `metrics` | 查询最近计划覆盖、服务端调用次数、字节数和耗时 |
 | `layout` | 检查视口内的遮挡和截断风险 |
 
-接好后先调一次 `page_state`：能返回当前路由/表格，就说明浏览器和 MCP 都通了。
-之后按铁律走：**一屏一个 `batch`**，`act` 只用于单步调试——两者都会回带
-`route / layer / 提示 / 写请求`，所以别在动作后再补一次 `page_state`。
+接好后先调 `live_state {}` 获取当前页面状态。用 `execute_until` 进行连续交互，遇到同名按钮可用 `{"click":{"text":"查看","row":"唯一行文本"}}` 限定目标。需要进一步判断时读取事件增量。用 `metrics` 的 `calls` 查看当前服务进程中各工具的调用次数。
 
 `mcp-serve` 也认 `--endpoint` / `--match` 和 `AITEST_ENDPOINT`。
 MCP 的 `batch` 默认有 45 秒总预算，可用 `timeout_seconds` 设为 1–150 秒。超时会返回停在哪一行和最近的输出。`wait 0.5` 表示等待 0.5 秒；单位是秒，单次上限 60 秒，超过会直接拒绝（要等更久用 YAML 的 `wait_for`）。等待页面状态优先用 `expect`，稳定流程用 YAML 的 `wait_for`。
@@ -817,7 +967,8 @@ MCP 的 `batch` 默认有 45 秒总预算，可用 `timeout_seconds` 设为 1–
 `command` 要写绝对路径：GUI 启动的 DSH 往往拿不到你 shell 里的 PATH。
 用 `which aitest`（Windows：`where aitest`）取；Windows 上是 `...\Scripts\aitest.exe`，
 YAML 里写成 `C:/Users/<你>/.../aitest.exe`（正斜杠或加引号，避免反斜杠转义）。
-保存后重启 DSH（或重载 profile），工具名会是 `mcp__aitest__page_state` 这一组。
+保存后重启 DSH 或重载 profile。源码版可先调用 `mcp__aitest__live_state` 查看页面，再用 `mcp__aitest__metrics` 核对实际调用记录。
+若需要 DSH 自动启动独立的无头 Chrome，将 `args` 改为 `["mcp-serve", "--auto-start-url", "https://example.com"]`，并替换成已授权的测试地址。临时浏览器需要单独登录。
 要固定调试端点时，在 `config` 里加 `env: { AITEST_ENDPOINT: "http://127.0.0.1:9333" }`。
 
 `toolCallTimeoutMs` 应大于 aitest 的 `batch.timeout_seconds`。若 YAML 场景本身需要更长时间，可为客户端预留执行与清理时间，或用 CLI `aitest run` 回放。
@@ -893,6 +1044,12 @@ aitestlib/paths.py        站点解析：--site / origin / default_site → 产�
 aitestlib/browser.py      跨平台定位 / 启动 Chrome、Chromium、Edge、Brave
 aitestlib/cdp.py          CDP 端点、标签页发现/新建、WebSocket 连接
 aitestlib/engine.py       动作与观测核心：click / fill / open_row / submit / api / shot
+aitestlib/live.py         业务事件、增量游标和状态缓存
+aitestlib/executor.py     短计划、条件等待和异常暂停
+aitestlib/query_ui.py     页面语义查询和字段脱敏
+aitestlib/vision.py       关键帧、语义裁剪和重复帧过滤
+aitestlib/field_cases.py  字段边界测试与恢复
+aitestlib/unattended.py   托管无头浏览器的启动和回收
 aitestlib/js.py           注入页面执行的采集与动作脚本
 aitestlib/scenario.py     YAML → 步骤 → 断言 → 报告，含回滚门禁
 aitestlib/rules.py        规则和动作模板 → 可执行 YAML
@@ -921,7 +1078,7 @@ SKILL.md                  agent 操作手册（判断路径、踩坑、铁律）
   先完全退出，或 `aitest chrome --profile <另一个目录>`。
 - Windows：控制台与重定向输出已统一为 UTF-8，`✓/✗/📷` 不会编码失败；
   `aitest batch` 从文件喂可用 `Get-Content batch.txt -Encoding UTF8 | aitest batch`。
-- 窗口被遮挡时浏览器不产帧，截图会重复/不更新；DOM 语义与请求证据不受影响。
+- 窗口被遮挡或桌面锁定时，画面更新和动画可能停滞。无人值守任务可用无头模式，系统休眠仍会影响执行。
 - `api` 通过页面 fetch 发一次请求，凭据仅同源发送，不自动复用应用自定义鉴权头。
 - 行内校验不是 notification：表单校验走 `.ant-form-item-explain-error`（`expect error`），
   notification 只用于服务端错误。

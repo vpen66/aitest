@@ -4,27 +4,6 @@ import asyncio
 import time
 
 
-WATCH = r"""(() => {
-  if (window.__aitWatch || !window.__aitWake) return;
-  let pending = false;
-  const wake = () => {
-    if (pending) return;
-    pending = true;
-    setTimeout(() => { pending = false; window.__aitWake?.(''); }, 16);
-  };
-  const observer = new MutationObserver(wake);
-  observer.observe(document, {subtree:true,childList:true,characterData:true,attributes:true,
-    attributeFilter:['aria-busy','aria-expanded','disabled','hidden','class','aria-checked']});
-  const events = ['hashchange','popstate','input','change','transitionend','animationend'];
-  events.forEach(key => addEventListener(key, wake, true));
-  window.__aitWatch = () => {
-    observer.disconnect();
-    events.forEach(key => removeEventListener(key, wake, true));
-    delete window.__aitWatch;
-  };
-})()"""
-
-
 class Events:
     def __init__(self):
         self.changed = asyncio.Event()

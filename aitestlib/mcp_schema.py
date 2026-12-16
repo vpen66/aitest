@@ -1,12 +1,95 @@
 """基础 MCP 工具描述。"""
 from .fixtures import DEFAULT_IMAGE_SIZE, IMAGE_FORMATS, MAX_IMAGE_SIZE
 from .scenario import CONTROL_ACTIONS
+from .query_ui import SECTIONS
+from .executor import ROLES
 
 
 BATCH_TIMEOUT = 45
+INSTRUCTIONS = ('探索浏览器先调用 live_state，传 wait_ms 自动读增量。用 query_ui 查字段、按钮和校验。已知动作合为 execute_until，'
+                '测试前用 regression_check 核对历史失败。字段边界用 field_validation 成组执行并恢复，'
+                '把检查和查询写进同个计划，用 wait_for 等待条件，paused 时核对现场和已发请求。视觉判断优先 live_frame {}。'
+                '用 network 查请求，优先使用专用工具，避免 batch js、固定等待和逐步截图。稳定场景用 run_scenario。')
+
+
+TARGET = {'oneOf': [{'type': 'string', 'minLength': 1}, {
+    'type': 'object', 'additionalProperties': False,
+    'anyOf': [{'required': ['text']}, {'required': ['selector']}],
+    'properties': {
+        'text': {'type': 'string'}, 'role': {'type': 'string', 'enum': list(ROLES)},
+        'scope': {'type': 'string', 'enum': ['auto', 'page', 'layer']},
+        'row': {'type': 'string'}, 'row_exact': {'type': 'boolean'}, 'exact': {'type': 'boolean'},
+        'selector': {'type': 'string'}, 'context': {'type': 'array', 'items': {'type': 'string'}, 'minItems': 1},
+    },
+}]}
 
 
 TOOLS = [
+    {
+        'name':'regression_check',
+        'description':'测试前检查同站点、同功能历史失败，传本次 case_ids 获取漏测提醒。手写报告传相对 folder 的 reports 路径，仅供人工或模型核对。',
+        'inputSchema':{'type':'object','additionalProperties':False,'required':['folder','site','feature'], 'properties':{
+            'folder':{'type':'string'},'site':{'type':'string'},'feature':{'type':'string'},
+            'case_ids':{'type':'array','items':{'type':'string'}},'reports':{'type':'array','items':{'type':'string'}},
+        }},
+    },
+    {
+        'name':'field_validation',
+        'description':'在已授权的可编辑文本字段连续测试输入校验，默认恢复并回读原值。不会点击保存。仅适用即时校验，输入可能自动保存。每项二选一 value 或 length，可用 error 限定文案。',
+        'inputSchema':{'type':'object','additionalProperties':False,'required':['field','cases'], 'properties':{
+            'field':{'type':'string'},'restore':{'type':'boolean','default':True},
+            'settle_ms':{'type':'integer','minimum':50,'maximum':2000,'default':300},
+            'cases':{'type':'array','minItems':1,'maxItems':30,'items':{'type':'object','additionalProperties':False,
+                'required':['expect'],'oneOf':[{'required':['value']},{'required':['length']}], 'properties':{
+                    'value':{'type':'string','maxLength':4096},'length':{'type':'integer','minimum':0,'maximum':4096},
+                    'expect':{'type':'string','enum':['valid','invalid','required']},'error':{'type':'string'},
+                }}},
+        }},
+    },
+    {
+        'name': 'live_state',
+        'description': '探索入口。{} 返回当前状态，delta=true 取增量，传 wait_ms 自动从上次读取位置等变化，无需手管游标。明细用 query_ui，操作用 execute_until。视觉传 vision=stream，结束传 off。',
+        'inputSchema': {'type': 'object', 'additionalProperties': False, 'properties': {
+            'since': {'type': 'string'}, 'wait_ms': {'type': 'integer', 'minimum': 0, 'maximum': 8000},
+            'delta': {'type': 'boolean'},
+            'vision': {'enum': ['stream', 'off'], 'type': 'string'},
+        }},
+    },
+    {
+        'name': 'live_frame',
+        'description': '仅视觉判断需要。开启画面流后用 {} 自动等首帧、裁剪变化并返回画面坐标。仅核对整页布局时指定 full。',
+        'inputSchema': {'type': 'object', 'additionalProperties': False, 'properties': {
+            'mode': {'type': 'string', 'enum': ['auto', 'full', 'region'], 'default': 'auto'},
+            'crop': {'type': 'boolean', 'description': '旧版兼容参数，新调用请省略。不可与 mode 同传。'},
+            'wait_ms': {'type': 'integer', 'minimum': 0, 'maximum': 8000, 'default': 2000},
+        }},
+    },
+    {
+        'name': 'query_ui',
+        'description': '只读查询可见控件和校验，优先于手写 JS。active 自动选顶层弹窗或页面。默认不读值，include 加 values 时按敏感字段特征脱敏。query 按名称或提示文本过滤。',
+        'inputSchema': {'type': 'object', 'additionalProperties': False, 'properties': {
+            'scope': {'type': 'string', 'enum': ['active', 'page', 'layer']},
+            'include': {'type': 'array', 'minItems': 1, 'items': {'type': 'string', 'enum': list(SECTIONS)}},
+            'query': {'type': 'string'}, 'limit': {'type': 'integer', 'minimum': 1, 'maximum': 50},
+        }},
+    },
+    {
+        'name': 'execute_until',
+        'description': '连续执行操作和检查。支持独立 wait_for、route_not、expect、timeout。check 等待条件，query_ui 把结果存入 observations。预期 4xx 需 response.method、status 和 error 文案，建议附 path_exact。写入需授权，暂停先回查。',
+        'inputSchema': {'type': 'object', 'additionalProperties': False, 'required': ['actions'], 'properties': {
+            'actions': {'type': 'array', 'items': {'type': 'object', 'additionalProperties': False, 'properties': {
+                            'click': TARGET, 'hover': TARGET, 'fill': {'type':'object'}, 'select': {'type':'object'},
+                            'radio': {'type':'object'}, 'switch': {'type':'object'}, 'press': {'type':'string'},
+                            'submit': {'type':['string','null']}, 'cancel': {'type':['string','null']},
+                            'esc': {'type':'null'}, 'paginate': {'type':['integer','string']},
+                            'query_ui': {'type':'object'}, 'check': {'type':'object'}, 'timeout': {'type':'number'},
+                            'wait_for': {'type':'object'}, 'expect': {'type':'object'},
+                        }}, 'minItems': 1, 'maxItems': 50,
+                        'description': '合并多步，填选可含多字段，展开后最多 50 步。示例 [{"click":"新增","wait_for":{"layer":"新增"}},{"fill":{"名称":"示例","数量":1}}]。同名按钮用 {"click":{"text":"查看","row":"唯一行文本"}}。'},
+            'vision': {'type': 'string', 'enum': ['off', 'auto'], 'description': '默认 off。auto 仅在定位失败、意外弹层或未就绪时附一张 JPEG。'},
+            'allow_writes': {'type': 'boolean'}, 'timeout_seconds': {'type': 'integer', 'minimum': 1, 'maximum': 150},
+        }},
+    },
     {
         "name": "page_state",
         "description": "结构化回读当前页面：路由、页签、表格列/行、筛选、抽屉字段、提示语。只在需要字段明细/表格内容时调；act 与 batch 已回带一行状态，不要每步都回读。",
@@ -46,7 +129,7 @@ TOOLS = [
     },
     {
         "name": "act",
-        "description": "执行单个动作，含 radio / switch / hover / press / paginate。一屏多次动作用 batch。",
+        "description": "单步调试、短引用、radio / switch / paginate 等特殊控件。普通页面操作优先 execute_until。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -65,7 +148,7 @@ TOOLS = [
     },
     {
         "name": "batch",
-        "description": "一次执行多条意图命令。支持 find/options/table/network/radio/switch/hover/press/paginate 等。wait 0.5 表示等待 0.5 秒。",
+        "description": "兼容已有命令脚本和混合控件批次。常规操作优先 execute_until，页面变化用 live_state，请求记录用 network。仅专用工具无法表达时才使用 JS。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -113,7 +196,7 @@ TOOLS = [
     },
     {
         "name": "shot",
-        "description": "截当前视口到指定路径。",
+        "description": "需要落盘留证时截取当前视口。页面状态用 live_state，只需查看动态画面用 live_frame。",
         "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]},
     },
     {

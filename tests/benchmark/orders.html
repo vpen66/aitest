@@ -48,4 +48,28 @@ function race(){
   },n===1?100:15);
 }
 [...document.querySelectorAll('button')].forEach((b,i)=>b.onclick=[save,cancel,query,change,race][i]);
+const transient = document.createElement('button');
+transient.textContent = '瞬时错误';
+transient.onclick = () => {
+  const el = document.createElement('div');
+  el.className = 'el-message--error';
+  el.textContent = '金额无效';
+  document.body.append(el);
+  el.remove();
+};
+document.body.append(transient);
+if (location.search.includes('iteration=')) {
+  document.body.insertAdjacentHTML('beforeend', `
+    <label>备注<input aria-label="备注"></label>
+    <label>接口密钥<input name="appKey" value="test-only-marker"></label>
+    <div role="tab" aria-selected="true">订单</div>
+    <button onclick="document.getElementById('indicator').style.background='red'">局部更新</button>
+    <div id="indicator" style="width:65px;height:40px;background:blue"></div>
+    <section id="checks"><button id="reject">校验订单</button></section>
+    <button onclick="show('误点')">校验订单</button>`);
+  document.querySelector('#reject').onclick = async () => {
+    const response = await fetch('/validate', {method:'PUT'});
+    if (response.status === 400) transient.click();
+  };
+}
 </script></html>

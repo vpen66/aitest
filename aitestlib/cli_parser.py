@@ -24,6 +24,7 @@ from .cli_browser import (
 )
 from .cli_explore import (
     cmd_batch,
+    cmd_live,
     cmd_record,
     cmd_probe,
     cmd_contract,
@@ -69,6 +70,7 @@ def build_parser():
     ch.add_argument("--no-sandbox", action="store_true",
                     help="关闭 Chrome 自身沙箱（宿主沙箱里 Chrome 子进程起不来时用；失败会自动重试一次）")
     ch.add_argument("--disable-gpu", action="store_true", help="禁用 GPU（渲染异常时用）")
+    ch.add_argument('--headless', action='store_true', help='无窗口运行并减少后台节流')
     ch.set_defaults(func=cmd_chrome)
 
     en = sub.add_parser("env", help="打印会话/登录态位置，给出锁死用的环境变量")
@@ -134,6 +136,14 @@ def build_parser():
     b.add_argument("--allow-irreversible", action="store_true", help="允许 files 场景留下写入")
     b.set_defaults(func=cmd_batch)
 
+    live = sub.add_parser('live', help='持续输出页面事件，或执行遇到异常就暂停的短计划')
+    mode = live.add_mutually_exclusive_group()
+    mode.add_argument('--seconds', type=int, default=30, help='观察秒数，默认 30，0 只看当前状态')
+    mode.add_argument('--file', type=Path, help='执行包含 actions 的 YAML 计划')
+    live.add_argument('--allow-writes', action='store_true', help='允许 submit 和继续执行已发生写请求的计划')
+    live.add_argument('--vision', action='store_true', help='开启本地图像变化检测，输出变化区域')
+    live.set_defaults(func=cmd_live)
+
     rec = sub.add_parser("record", help="录制：点一遍生成 pages.json + 场景骨架")
     rec.add_argument("--out", help="产物目录（默认按站点解析，一般是 .aitest/sites/<站点>）")
     rec.add_argument("--feature", default="feature")
@@ -183,6 +193,8 @@ def build_parser():
     sug.set_defaults(func=cmd_suggest)
 
     m = sub.add_parser("mcp-serve", help="以 MCP server 方式运行（stdio）")
+    m.add_argument('--auto-start-url', default=os.environ.get('AITEST_AUTO_START_URL'),
+                   help='首次操作自动启动独立无头浏览器，退出 MCP 时回收。仅限授权测试 URL')
     m.set_defaults(func=cmd_mcp)
 
     gen = sub.add_parser("generate", help="从业务规则和动作生成可运行的场景 YAML")

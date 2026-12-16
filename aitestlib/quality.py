@@ -8,6 +8,7 @@ from uuid import uuid4
 from . import scenario as sc, suite
 from .diagnostics import evidence
 from .planning import build, schedule
+from .history import regression_check
 
 
 def coverage(rows):
@@ -84,6 +85,9 @@ async def execute(plan, engine, folder, *, stop=None, workers=None, model=None):
     run_id = time.strftime("%Y%m%d-%H%M%S-") + uuid4().hex[:8]
     directory = Path(folder) / run_id
     directory.mkdir(parents=True, exist_ok=False)
+    previous = None
+    if plan.get('site') and plan.get('feature'):
+        previous = regression_check(str(folder), plan['site'], plan['feature'], list(cases))
     start = time.monotonic()
     rows = {
         k: {
@@ -172,6 +176,12 @@ async def execute(plan, engine, folder, *, stop=None, workers=None, model=None):
             row["reason"] = "执行已取消" if stop and stop.is_set() else "因身份或写入风险停止后续运行"
             if expired():
                 row["reason"] = "已用完计划的执行时间预算"
+    if previous:
+        pending = list(pending)
+        for issue in previous['unresolved']:
+            if issue['id'] in previous['missing'] and not any(p.get('id') == issue['id'] for p in pending):
+                pending.append({**issue, 'name': '历史失败未复测 · ' + issue['name'],
+                                'reason': f"历史用例 {issue['id']}，来源 {issue['source_run']}"})
     items = list(rows.values()) + [
         {**item, "id": f"pending-{i}", "status": "pending"} for i, item in enumerate(pending, 1)
     ]
@@ -189,6 +199,11 @@ async def execute(plan, engine, folder, *, stop=None, workers=None, model=None):
         "directory": str(directory.resolve()),
     }
     summary["status"] = "passed" if summary["total"]["passed"] == len(items) else "review"
+    if previous:
+        summary['regression_missing'] = previous['missing']
+        summary['history_warnings'] = previous['unreadable']
+        if previous['unreadable']:
+            summary['status'] = 'review'
     save(summary, directory)
     return summary
 
@@ -215,6 +230,8 @@ def save(summary, directory):
         "|---|---|---|---|---|---|",
     ]
     defects = ["# 待核对问题", ""]
+    if summary.get('history_warnings'):
+        lines.insert(3, f"历史报告读取失败 {len(summary['history_warnings'])} 份，详见 quality.json。")
     for row in summary["cases"]:
         title = row["name"].replace("|", "\\|").replace("\n", " ")
         link = f"[{title}]({row['id']}.md)" if row.get("report") else title

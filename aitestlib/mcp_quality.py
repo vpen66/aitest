@@ -5,7 +5,7 @@ import time
 
 from .actions import readback
 from .diagnostics import evidence
-from .history import load_plan
+from .history import load_plan, regression_check
 from .inspection import Snapshots, layout
 from .paths import root
 from .planning import preview
@@ -52,9 +52,9 @@ TOOLS = [
     tool("get_evidence", "最近一次计划或场景的步骤证据，可传 case_id。", {"case_id": "string"}),
     tool("diagnose_failure", "根据步骤证据返回失败分类、写入风险和下一步。", {"case_id": "string"}),
     tool("layout", "检查可见控件溢出和遮挡。", {"selector": "string", "limit": "integer"}),
-    tool("metrics", "会话调用次数、服务端耗时和返回字节数。"),
+    tool("metrics", "会话调用次数、耗时、字节数，batch 中 JS 使用率、执行计划长度、暂停原因和视觉数据量。"),
 ]
-OFFLINE = {"plan_tests", "metrics", "coverage", "get_evidence", "diagnose_failure"}
+OFFLINE = {"plan_tests", "coverage", "get_evidence", "diagnose_failure", "regression_check"}
 
 
 class QualitySession:
@@ -62,18 +62,94 @@ class QualitySession:
         self.snapshots = Snapshots()
         self.last = None
         self.counts, self.ms, self.sizes = Counter(), Counter(), Counter()
+        self.js_batches = self.js_commands = 0
+        self.lengths, self.pauses = Counter(), Counter()
+        self.completed_steps = self.completed_plans = 0
+        self.images = Counter(full=0, cropped=0, semantic=0, unchanged=0, base64_bytes=0, full_base64_bytes=0)
+        self.fields = Counter(groups=0, total=0, executed=0, passed=0, restored=0)
+        self.first_call = self.idle_since = None
+        self.active_calls = self.idle_seconds = 0
+        self.attach_seconds = 0.0
+        self.attach_attempts = self.attach_retries = self.recoveries = 0
+        self.cdp_calls, self.cdp_seconds = Counter(), Counter()
+        self.action_ms = self.check_ms = self.cursor_resets = 0
 
-    def record(self, name, started, text):
+    def begin(self, now):
+        if self.first_call is None:
+            self.first_call = now
+        elif not self.active_calls:
+            self.idle_seconds += now - self.idle_since
+        self.active_calls += 1
+
+    def cdp_timing(self, method, seconds):
+        self.cdp_calls[method] += 1
+        self.cdp_seconds[method] += seconds
+
+    def record(self, name, started, text, args):
+        if self.active_calls:
+            self.active_calls -= 1
+            if not self.active_calls:
+                self.idle_since = time.monotonic()
         self.counts[name] += 1
         self.ms[name] += round((time.monotonic() - started) * 1000)
         self.sizes[name] += len(text.encode("utf-8"))
+        if name == 'batch' and isinstance(args, dict) and isinstance(args.get('script'), str):
+            count = sum(line.strip().partition(' ')[0] == 'js' for line in args['script'].splitlines())
+            self.js_batches += int(count > 0)
+            self.js_commands += count
+
+    def plan_result(self, result):
+        self.action_ms += result['action_ms']
+        self.check_ms += result['check_ms']
+        self.lengths[result['planned']] += 1
+        self.completed_steps += result['completed']
+        if result['reason']:
+            self.pauses[result['reason']] += 1
+        else:
+            self.completed_plans += 1
+
+    def image(self, data, cropped, original):
+        self.images['cropped' if cropped else 'full'] += 1
+        self.images['base64_bytes'] += len(data)
+        self.images['full_base64_bytes'] += original
+
+    def field_result(self, result):
+        self.fields.update(groups=1, total=result['total'], executed=len(result['cases']),
+                           passed=result['passed'], restored=int(result['restore']=='verified'))
+
+    def metrics(self):
+        end = time.monotonic() if self.active_calls else self.idle_since
+        elapsed = end - self.first_call if self.first_call is not None else 0
+        batches = self.counts['batch']
+        plans = sum(self.lengths.values())
+        steps = sum(n * count for n, count in self.lengths.items())
+        return {
+            'calls': dict(self.counts), 'ms': dict(self.ms), 'bytes': dict(self.sizes),
+            'timing': {'elapsed_ms': round(elapsed * 1000), 'idle_gap_ms': round(self.idle_seconds * 1000),
+                       'busy_ms': round((elapsed - self.idle_seconds) * 1000), 'tool_sum_ms': sum(self.ms.values()),
+                       'attach_ms': round(self.attach_seconds * 1000), 'attach_attempts': self.attach_attempts,
+                       'attach_retries': self.attach_retries, 'recoveries': self.recoveries,
+                       'cdp_calls': sum(self.cdp_calls.values()), 'cdp_ms': round(sum(self.cdp_seconds.values()) * 1000),
+                       'cdp_by_method_ms': {k: round(v * 1000, 1) for k, v in self.cdp_seconds.items()},
+                       'action_ms': self.action_ms, 'check_ms': self.check_ms},
+            'cursor_resets': self.cursor_resets,
+            'field_validation': dict(self.fields),
+            'js': {'batches': self.js_batches, 'commands': self.js_commands,
+                   'batch_pct': round(100 * self.js_batches / batches, 2) if batches else 0},
+            'plans': {'count': plans, 'lengths': dict(self.lengths), 'steps': steps,
+                      'average_length': round(steps / plans, 2) if plans else 0,
+                      'completed': self.completed_plans, 'completed_steps': self.completed_steps,
+                      'pause_reasons': dict(self.pauses)},
+            'vision': {**self.images, 'saved_base64_bytes': self.images['full_base64_bytes'] - self.images['base64_bytes'],
+                       'return_pct': round(100 * self.images['base64_bytes'] / max(sum(self.sizes.values()), 1), 2)},
+        }
 
     def scenario(self, results):
         self.last = {"cases": [{"id": "scenario", "steps": evidence(results)}]}
 
     def offline(self, name, args):
-        if name == "metrics":
-            return {"calls": self.counts, "ms": self.ms, "bytes": self.sizes}
+        if name == 'regression_check':
+            return regression_check(**args)
         if name == "plan_tests":
             if "snapshot_id" in args:
                 if len(args) != 1 or not self.snapshots.last or args["snapshot_id"] != self.snapshots.seq:

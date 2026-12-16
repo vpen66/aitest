@@ -13,7 +13,9 @@ from urllib.parse import urlsplit
 
 from .cdp import Conn, pick_target
 from .js import PAGE_JS
-from .events import Events, WATCH
+from .events import Events
+from .live import Live, WATCH
+from .vision import Vision
 from .web_semantics import is_api_request
 
 from .input_controls import InputControls, _same, _control_js
@@ -33,6 +35,9 @@ def is_static(url: str) -> bool:
 class Engine(InputControls, SelectControls, Navigation):
     def __init__(self, endpoint: str, target: dict):
         self.events = Events()
+        self.live = Live()
+        self.vision = Vision(self.live)
+        self._watch_script = None
         self._large_bodies = deque()
         self.endpoint = endpoint
         self.target = target
@@ -78,6 +83,8 @@ class Engine(InputControls, SelectControls, Navigation):
         if inject:
             try:
                 await self.conn.call("Runtime.addBinding", {"name": "__aitWake"}, timeout=2)
+                script = await self.conn.call('Page.addScriptToEvaluateOnNewDocument', {'source': WATCH}, timeout=2)
+                self._watch_script = script.get('identifier')
             except (RuntimeError, asyncio.TimeoutError):
                 pass
             await self.ensure(force=True)
@@ -87,7 +94,18 @@ class Engine(InputControls, SelectControls, Navigation):
 
     async def close(self):
         """关连接：先把自家任务收干净，再把残留任务全部取消，避免 CLI 退出时挂住。"""
+        if self.vision.active:
+            try:
+                await self.vision.stop(self.conn)
+            except (OSError, RuntimeError, asyncio.TimeoutError):
+                pass
         if self.conn and not self.conn.closed:
+            try:
+                if self._watch_script:
+                    await self.conn.call('Page.removeScriptToEvaluateOnNewDocument',
+                                         {'identifier': self._watch_script}, timeout=1)
+            except (OSError, RuntimeError, asyncio.TimeoutError):
+                pass
             try:
                 await asyncio.wait_for(self.ev("window.__aitWatch?.()"), .3)
             except (OSError, RuntimeError, asyncio.TimeoutError):
@@ -133,6 +151,18 @@ class Engine(InputControls, SelectControls, Navigation):
     async def dump(self) -> dict:
         await self.ensure()
         return json.loads(await self.ev("JSON.stringify(window.__ait.dump())"))
+
+    async def live_sync(self):
+        state = await self.ev('window.__aitWatch?.flush()')
+        if not state:
+            await self.ensure(force=True)
+            state = await self.ev('window.__aitWatch?.flush()')
+        if not state:
+            raise RuntimeError('当前页面无法安装实时观察器')
+        self.live.receive(state)
+        if not self.live.state:
+            raise RuntimeError('实时观察器未返回有效状态')
+        return self.live.state
 
     async def find(self, query: str, limit: int = 12) -> dict:
         """搜索当前交互范围的可见控件，只返回命中的标签。"""
@@ -260,9 +290,20 @@ class Engine(InputControls, SelectControls, Navigation):
     def _on_event(self, msg: dict):
         m = msg.get("method")
         p = msg.get("params", {})
-        if m == "Runtime.bindingCalled" and p.get("name") == "__aitWake" or m in (
-                "Page.loadEventFired", "Page.navigatedWithinDocument", "Page.frameNavigated"):
+        if m == 'Page.screencastFrame':
+            self.vision.push(self.conn, p)
+        elif m == 'Runtime.bindingCalled' and p.get('name') == '__aitWake':
             self.events.notify()
+            self.live.receive(p.get('payload'))
+        elif m in ('Page.javascriptDialogOpening', 'Page.javascriptDialogClosed'):
+            self.live.emit('dialog' if m.endswith('Opening') else 'dialog_closed')
+        elif m in ('Page.loadEventFired', 'Page.navigatedWithinDocument', 'Page.frameNavigated'):
+            self.events.notify()
+            if m == 'Page.frameNavigated' and not p.get('frame', {}).get('parentId'):
+                self.live.state = {}
+                self.live.emit('navigation')
+            elif m == 'Page.navigatedWithinDocument':
+                self.live.emit('route', path=urlsplit(p.get('url', '')).path[:200])
         if m == "Runtime.bindingCalled" and p.get("name") == "__aitRecordEvent":
             try:
                 event = json.loads(p.get("payload", ""))
@@ -290,6 +331,7 @@ class Engine(InputControls, SelectControls, Navigation):
                 previous.update(finished=True, status=p.get("redirectResponse", {}).get("status"))
             rec["post_truncated"] = len(req.get("postData") or "") > 4000
             self.requests.append(rec)
+            self.live.network(rec)
             self.events.notify(network=True)
             self._by_id[p.get("requestId")] = rec
             for k in (req.get("headers") or {}):
@@ -312,6 +354,7 @@ class Engine(InputControls, SelectControls, Navigation):
                     task = asyncio.create_task(self._fetch_body(p.get("requestId"), rec))
                     self._body_tasks.add(task)
                     task.add_done_callback(self._body_tasks.discard)
+                self.live.network(rec, done=True)
         elif m == "Runtime.exceptionThrown":
             d = p.get("exceptionDetails", {})
             text = (d.get("exception") or {}).get("description") or d.get("text") or ""

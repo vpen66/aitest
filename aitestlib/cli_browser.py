@@ -132,6 +132,9 @@ async def cmd_chrome(args):
         print("✗ --port 需要 0 到 65535 的整数", file=sys.stderr)
         return 2
     extra = browser.extra_args_from_env()
+    if getattr(args, 'headless', False):
+        from .unattended import HEADLESS_ARGS
+        extra.extend(HEADLESS_ARGS)
     if args.no_sandbox:
         extra.append("--no-sandbox")
     if args.disable_gpu:

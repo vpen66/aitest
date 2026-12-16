@@ -6,6 +6,7 @@ import errno
 import json
 import os
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -22,6 +23,10 @@ class CDPPermissionError(CDPError):
     pass
 
 
+class CDPUnavailable(CDPError):
+    """调试端点或目标页尚未就绪，可以在执行动作前有限重试。"""
+
+
 def transport_error(endpoint: str, error: OSError) -> CDPError:
     reason = error.reason if isinstance(error, urllib.error.URLError) else error
     if (isinstance(reason, PermissionError) or getattr(reason, "errno", None) in
@@ -30,7 +35,7 @@ def transport_error(endpoint: str, error: OSError) -> CDPError:
             f"当前进程无权连接 CDP 端点 {endpoint}（{reason}）。"
             "请允许本次 aitest 命令访问浏览器调试端口，再直接运行目标 batch 或 run。"
             "可用 aitest env --offline 查看候选端点。")
-    return CDPError(f"连不上 CDP 端点 {endpoint}（{error}）。"
+    return CDPUnavailable(f"连不上 CDP 端点 {endpoint}（{error}）。"
                     "检查浏览器调试端口，或用 --endpoint / AITEST_ENDPOINT 指定。")
 
 
@@ -62,7 +67,7 @@ def pick_target(endpoint: str = DEFAULT_ENDPOINT, match: str | None = None, *, t
     if not targets:
         avail = [(t.get("url") or "")[:90] for t in available if t.get("type") == "page"]
         hint = ("当前可选页面：\n  - " + "\n  - ".join(avail)) if avail else "浏览器里还没有 http(s) 页面"
-        raise CDPError(
+        raise CDPUnavailable(
             f"没有匹配的页面标签（match={match!r}）。{hint}\n"
             f"用 `aitest open <url>` 打开目标站点，或用 --match 指定 url/title 子串。")
     if len(targets) > 1:
@@ -92,6 +97,7 @@ class Conn:
         self.pending: dict[int, asyncio.Future] = {}
         self.events: asyncio.Queue = asyncio.Queue(maxsize=20000)
         self.closed = False
+        self.on_timing = None
         self.reader = asyncio.create_task(self._read())
 
     async def _read(self):
@@ -123,6 +129,7 @@ class Conn:
         mid = self.seq
         fut = asyncio.get_running_loop().create_future()
         self.pending[mid] = fut
+        started = time.monotonic()
         try:
             await self.ws.send(json.dumps({"id": mid, "method": method, "params": params or {}}))
             try:
@@ -133,6 +140,8 @@ class Conn:
             self.pending.pop(mid, None)
             if not fut.done():
                 fut.cancel()
+            if self.on_timing:
+                self.on_timing(method, time.monotonic() - started)
         if "error" in msg:
             raise RuntimeError(f"{method}: {msg['error'].get('message')}")
         return msg.get("result", {})

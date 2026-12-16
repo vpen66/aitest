@@ -29,6 +29,9 @@ def check(engine, spec, dump, mark) -> list[str]:
         elif key == "route":
             if str(want) not in (dump.get("route") or ""):
                 fails.append(f"路由 {dump.get('route')} 不含 {want}")
+        elif key == 'route_not':
+            if not dump.get('route') or want in dump['route']:
+                fails.append(f"路由 {dump.get('route')} 应不含 {want}")
         elif key == "origin":
             if want != dump.get("origin"):
                 fails.append(f"站点 {dump.get('origin')} ≠ {want}")
@@ -125,7 +128,7 @@ def check(engine, spec, dump, mark) -> list[str]:
 
 
 _NETWORK_CHECKS = {"request", "response", "write", "no_write"}
-_LIGHT_CHECKS = {"route", "layer", "notification", "message", "error", "origin", "tooltip"}
+_LIGHT_CHECKS = {"route", "route_not", "layer", "notification", "message", "error", "origin", "tooltip"}
 _CONTROL_CHECKS = {"checkbox", "radio", "switch", "table"}
 _CHECKS = _NETWORK_CHECKS | _LIGHT_CHECKS | _CONTROL_CHECKS | {"rows", "columns", "layer_rows", "field", "text",
                                                                "no_text"}
@@ -205,7 +208,9 @@ def _condition_keys(spec) -> set[str]:
     if not isinstance(spec, dict) or not spec:
         raise ValueError("条件需要一个非空对象或可见文本")
     if unknown := spec.keys() - _CHECKS:
-        raise ValueError(f"未知条件：{', '.join(sorted(unknown))}")
+        raise ValueError(f"未知条件：{', '.join(sorted(unknown))}。可用条件 {', '.join(sorted(_CHECKS))}")
+    if 'route_not' in spec and (not isinstance(spec['route_not'], str) or not spec['route_not'].strip()):
+        raise ValueError('route_not 需要非空路由文本')
     for key in ("response", "request"):
         if key not in spec:
             continue

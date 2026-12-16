@@ -21,8 +21,8 @@
 
 | 情况 | 命令 |
 |---|---|
-| **任何一屏动作**（默认工作方式） | `batch --file <命令文件>` 一次跑完；`dump` 一屏只做一次 |
-| 新功能、没测过 | `explore --menu <菜单名>` 定向观察，再用 `batch` 试动作 |
+| 探索页面或表单 | MCP 用 `live_state` 获取状态，再用 `execute_until` 执行可预测的动作。CLI 用 `live --file <计划.yaml>` |
+| 新功能、没测过 | `explore --menu <菜单名>` 定向观察，再按页面状态制定短计划 |
 | **第二次测同一块功能** | `run <场景>` 或 `run --only <tag>` 直接回放受影响的路径 |
 | 只看当前页或指定导航 | `explore --current` 或重复传 `--menu <实际名称>`。默认复用 `pages.json`，需要重采集时加 `--fresh` |
 | 浏览器没起来 | `chrome`（自动定位并启动） |
@@ -32,7 +32,7 @@
 | 有代码：验证业务规则 | `contract` 挖规则 → 补 body → `run` |
 | **没代码**：验证规则 | `probe --matrix` 实验反推 → `run` |
 | 稳定场景反复跑 | `run` 或 MCP `run_scenario` 一次执行整条路径，跨功能回归用 `run --suite` |
-| 单步调试（batch 里某条失败后复现） | `act` / `shot` |
+| 单步调试 | `act`。仅需保存图片证据时用 `shot` |
 | 要看得更细的断言 | `suggest` 在现有场景上再生成一遍 |
 | 需要绕过前端验证后端 | `api` 直连（复用页面 token） |
 | 拖拽/画布等 AI 探不到的交互 | `record`（人演示一遍，生成可回放骨架） |
@@ -42,10 +42,9 @@
 先分清是**产品问题**还是**探针问题**（元素没找到、时序没等够），别急着报 bug。
 
 
-## batch（默认工作方式）
+## batch 兼容已有脚本与混合命令
 
-**一屏动作写成一个 batch，一次跑完。** 拆不拆的判断标准：动作里有没有"下一步要看结果才知道怎么点"。
-没有 → 全塞进一个 batch（5–15 条很正常）；有 → 只在分叉点拆成两个 batch，别拆成十条命令。
+需要组合专用工具未覆盖的命令时用 `batch`。下一步取决于当前结果时，在分叉点结束本批次。
 
 把下面的意图写入命令文件，再运行 `aitest batch --file <命令文件> --match <目标>`。
 
@@ -95,11 +94,19 @@ js <表达式>
 
 ## MCP
 
+授权的即时字段校验用 `field_validation {"field":"名称","cases":[{"value":"","expect":"required"},{"length":30,"expect":"valid"},{"length":31,"expect":"invalid"}],"restore":true}`。核对 `restore` 和实际写请求。`execute_until` 支持独立 `wait_for` 和 `route_not`。动态页面用默认 `live_frame {}` 优先看下拉、错误字段或弹窗区域，核对整页布局再取全图。
+
 ```bash
-aitest mcp-serve     # stdio：batch / act / page_state / run_scenario / api / shot
+aitest mcp-serve     # stdio
 ```
 
-MCP 下同样守铁律：**一屏一个 `batch`**。
+MCP 探索先调用 `live_state {}`，再将已知动作合并到 `execute_until`。结果已有 `state` 和 `events`。后续传 `{"delta":true}` 或 `{"wait_ms":1500}`，自动续读。独立回放历史时才指定 `since`。`paused` 时先核对已执行的动作与写请求，避免重放。
+
+- 用 `query_ui {"include":["fields","buttons","tabs","validation"]}` 直接查可见控件。需要值时把 `values` 加入 `include`，可传 `query` 按字段名过滤。默认选顶层弹窗或页面。
+- 计划内 `check` 等待条件，`query_ui` 收集明细，从 `observations` 读取，合并可预测步骤。把多个字段写进一次 `fill` 或 `select`，按字段展开。`radio`、`switch`、`paginate` 可一起执行。预期触发校验时写 `{"click":"检查","wait_for":{"error":"金额无效"}}`，预期 HTTP 400 可在同一个 `wait_for` 里附 `response: {method: PUT, path_exact: /validate, status: 400}`。只有本步唯一请求和提示都匹配才通过。
+- 点同名按钮时，先用 `table` 确定唯一行，再传 `{"actions":[{"click":{"text":"查看","row":"示例企业"},"wait_for":{"layer":true}}]}`。同名入口可用 `role`、`scope`、`context` 或整行 `row_exact` 限定。仍不唯一时停下核对。
+- 只有页面需要视觉判断时才开启 `live_state {"vision":"stream"}`，直接调用 `live_frame {}` 自动等首帧，后续优先返回变化区域。`visual` 单独报告变化区域，`unchanged=true` 表示画面未变。仅在核对整页布局时传 `mode=full`，结束传 `vision=off`。只检查遮挡时先用 `layout`。
+- 查请求用 `network`，别用 JS 猜接口或读取凭据。已有命令脚本或混合控件才用 `batch`。
 
 - `act` 只在单步调试时用；它和 `batch` 的返回都**自带一行状态**（`route / layer / 提示 / 写请求`），
   所以**不要再 `act` 完跟一个 `page_state`**——那就是把 1 次往返变成 2 次。

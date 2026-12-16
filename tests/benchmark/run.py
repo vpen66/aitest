@@ -45,6 +45,8 @@ class Orders(BaseHTTPRequestHandler):
             self.send_error(404)
 
     def do_PUT(self):
+        if self.path == '/validate':
+            return self.send_error(400)
         if self.path != "/record":
             return self.send_error(404)
         data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
