@@ -1,6 +1,7 @@
 """可选的 Chrome 画面流。保留一张关键帧，不写磁盘，不向模型主动发送图片。"""
 import asyncio
 import base64
+import json
 from io import BytesIO
 
 
@@ -119,6 +120,44 @@ class Vision:
             except (OSError, RuntimeError) as exc:
                 self.live.emit('visual_error', detail=str(exc)[:160])
                 return
+
+    async def focus(self, engine, selector, scale=2, wait_ms=500, index=None):
+        if not isinstance(selector,str) or not selector.strip() or len(selector)>300 or type(scale) is not int or not 1<=scale<=4:
+            raise ValueError('selector 需要 1–300 字符，scale 需要 1–4 整数')
+        # 对当前视口直接取局部图，避免用过期帧坐标或失败后回传整页。
+        if type(wait_ms) is not int or not 0<=wait_ms<=8000 or (index is not None and (type(index) is not int or index<0)):
+            raise ValueError('wait_ms 需要 0–8000，index 从 0 开始')
+        expr = r'''((selector,index) => {
+          const boxes = [...document.querySelectorAll(selector)].filter(e => {
+            const r=e.getBoundingClientRect();
+            return r.width && r.height && getComputedStyle(e).visibility==='visible' &&
+              e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+          });
+          if(!boxes.length) return null;
+          if((boxes.length!==1 && index==null) || index>=boxes.length) return {
+            reason:'choose_element',count:boxes.length,candidates:boxes.slice(0,12).map((el,index)=>{
+              const {x,y,width,height}=el.getBoundingClientRect();
+              return {index,tag:el.localName,x,y,width,height};
+            })};
+          const {x,y,width,height}=boxes[index??0].getBoundingClientRect();
+          if(x<0||y<0||x+width>innerWidth||y+height>innerHeight) return null;
+          return {x:x+scrollX,y:y+scrollY,width,height};
+        })(''' + json.dumps(selector) + ',' + json.dumps(index) + ')'
+        deadline = asyncio.get_running_loop().time()+wait_ms/1000
+        while True:
+            clip = await engine.ev(expr)
+            left = deadline-asyncio.get_running_loop().time()
+            if clip or left<=0:
+                break
+            await engine.wait_change(min(.1,left))
+        if clip and clip.get('reason'):
+            return clip
+        if not clip or max(clip['width'],clip['height'])*scale>2048:
+            raise ValueError('目标需要唯一、完整可见，放大后长边不超过 2048 像素')
+        result = await engine.conn.call('Page.captureScreenshot', {'format':'jpeg','quality':90,
+                                         'clip':{**clip,'scale':scale},'captureBeyondViewport':False},timeout=3)
+        self.last_region = {'source':'selector','reason':'focused','semantic_reason':'selected','clip':clip,'scale':scale}
+        return result['data']
 
     async def read(self, crop=None, wait_ms=2000, mode=None, *, region=None):
         if mode is not None:

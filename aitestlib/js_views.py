@@ -179,6 +179,36 @@ VIEW_JS = r"""    /** 精确点选目标选项：就地滚动到可见位置再�
       return mode >= 2 && hits / widths.length >= 0.7;
     },
 
+    // 查询、点击与回查共用同一条路径。优先使用复选框自己的标签，再读取外层分组。
+    treeChecks(root){
+      const boxes = this.ROLES.checkbox + ',[role=treeitem][aria-checked],.ant-tree-checkbox';
+      const groups = 'fieldset,section,[role=tree],[role=group],[role=treeitem],li,.el-tree-node,.ant-tree-treenode';
+      const label = e => {
+        const own = e.closest('label') || e.labels?.[0];
+        const title = e.closest('.el-tree-node__content,.ant-tree-treenode')?.querySelector('.el-tree-node__label,.ant-tree-title');
+        return this.txt(own) || this.txt(title) || this.acc(e);
+      };
+      const nodes = this.query(root,boxes).filter(el => (el.matches('[role=treeitem][aria-checked]')
+        ? !el.querySelector(':scope > input[type=checkbox],:scope > [role=checkbox],:scope > label input[type=checkbox]')
+        : !el.querySelector(boxes)) &&
+        this.rendered(el.closest('label') || el) && !this.closest(el,'[hidden],[aria-hidden=true]'));
+      return nodes.map(el => {
+        const name = label(el), path = [name];
+        for (let g=el.parentElement; g && g!==root; g=g.parentElement) {
+          if (!g.matches(groups) && !g.querySelector(':scope > :is(h1,h2,h3,h4,h5,h6,[role=heading])')) continue;
+          const heading = g.querySelector(':scope > :is(legend,h1,h2,h3,h4,h5,h6,[role=heading]),:scope > header > :is(h1,h2,h3,h4,h5,h6,[role=heading])');
+          const parent = g.querySelector(':scope > label input[type=checkbox],:scope > [role=checkbox],:scope > .el-tree-node__content input[type=checkbox]');
+          const text = g.getAttribute('aria-label') || this.refs(g,'aria-labelledby').map(e=>this.txt(e)).join(' ')
+            || this.txt(heading) || (g.matches('li,[role=treeitem],.el-tree-node') && parent && parent!==el && label(parent));
+          if (text && this.norm(text)!==this.norm(path[0])) path.unshift(text);
+        }
+        const mixed = !!el.indeterminate || el.matches('[aria-checked=mixed],.ant-tree-checkbox-indeterminate,.is-indeterminate')
+          || !!el.closest('.el-checkbox__input.is-indeterminate');
+        return {el, path, checked:mixed?'mixed':(el.checked ?? el.matches('[aria-checked=true],.ant-tree-checkbox-checked')),
+          disabled:!!this.closest(el,':disabled,[inert],[aria-disabled=true],.is-disabled,.ant-tree-checkbox-disabled')};
+      }).filter(row=>row.path.at(-1));
+    },
+
     tableRows(spec){
       const root = this.toolScope(spec.scope);
       const tableSelector = 'table, [role=table], [role=grid], [role=treegrid]';
@@ -301,16 +331,18 @@ VIEW_JS = r"""    /** 精确点选目标选项：就地滚动到可见位置再�
 
     matrixCheckboxes(root){
       const controls = [];
-      for (const el of root.querySelectorAll('table tbody input[type=checkbox], table tbody [role=checkbox]')) {
-        const cell = el.closest('td');
+      for (const el of root.querySelectorAll('table input[type=checkbox], table [role=checkbox]')) {
+        const cell = el.closest('td, th');
         const row = cell?.parentElement;
         const table = cell?.closest('table');
         const header = table?.tHead?.rows[0]?.cells[cell.cellIndex];
         if (!header || !row.cells[0] || !this.vis(el)) continue;
         const title = table.getAttribute('aria-label') || this.txt(table.caption)
           || (table.previousElementSibling?.innerText || '').trim().split('\n')[0];
-        const group = title.replace(/^\d+\s*[.、]\s*/, '').trim();
-        controls.push({el, group, row: this.txt(row.cells[0]), column: this.txt(header)});
+        const group = (title || '').replace(/^\d+\s*[.、]\s*/, '').trim();
+        const all = !!el.closest('thead');
+        controls.push({el, group, row: all ? '全选' : this.txt(row.cells[0]),
+                       column: this.txt(header) || el.getAttribute('aria-label') || '全选'});
       }
       return controls;
     },

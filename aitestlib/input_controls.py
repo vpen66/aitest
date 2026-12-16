@@ -310,3 +310,26 @@ class InputControls:
             })()"""))
         except (RuntimeError, asyncio.TimeoutError):
             return False
+
+    async def drag(self, source, destination):
+        """只按下一次。滚动定位后再次确认两端同时可达，取消时也释放鼠标。"""
+        await self.ensure()
+        async def point(spec):
+            loc = await self.locate(**{'text':'',**spec},hover=True)
+            if loc.get('err'):
+                raise RuntimeError(f"拖拽定位失败 {loc['err']}")
+            return loc['x'],loc['y']
+        start,end = await point(source),await point(destination)
+        if start==end or start!=await point(source) or end!=await point(destination):
+            raise RuntimeError('拖拽目标重叠或位置发生变化')
+        x,y = start
+        await self._mouse(x,y,click=False)
+        try:
+            await self.conn.call('Input.dispatchMouseEvent',{'type':'mousePressed','x':x,'y':y,'button':'left','buttons':1,'clickCount':1})
+            await asyncio.sleep(.12)
+            for i in range(1,17):
+                x,y = (a+(b-a)*i/16 for a,b in zip(start,end))
+                await self.conn.call('Input.dispatchMouseEvent',{'type':'mouseMoved','x':x,'y':y,'buttons':1,'button':'left'})
+                await asyncio.sleep(.016)
+        finally:
+            await self.conn.call('Input.dispatchMouseEvent',{'type':'mouseReleased','x':x,'y':y,'button':'left','buttons':0,'clickCount':1})

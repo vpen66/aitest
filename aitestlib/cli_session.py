@@ -15,6 +15,8 @@ from .engine import Engine
 HOME = os.environ.get("AITEST_HOME") or os.path.join(os.path.expanduser("~"), ".aitest")
 SESSION = os.path.join(HOME, "session.json")
 PROFILE = os.path.expanduser(os.environ.get("AITEST_PROFILE") or os.path.join(HOME, "chrome-profile"))
+HEADLESS_PROFILE = os.path.expanduser(os.environ.get('AITEST_HEADLESS_PROFILE') or
+                                      os.path.join(HOME,'chrome-profile-headless'))
 
 
 def _active_profile(session: dict) -> str:

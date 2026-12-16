@@ -45,7 +45,7 @@ def events(obj):
             yield from events(child)
 
 
-def audit(path):
+def audit(path, turn=None):
     seen = set()
     calls, risks = Counter(), Counter()
     findings = []
@@ -62,6 +62,8 @@ def audit(path):
                 if not isinstance(key,(str,int)) or key in seen:
                     continue
                 seen.add(key)
+                if turn is not None and event.get('turn') != turn:
+                    continue
                 name = event['name']
                 args = event['arguments']
                 if isinstance(args, str):
@@ -82,6 +84,10 @@ def audit(path):
                 elif name in ('bash','shell','pwsh','exec_command','cua_run_code'):
                     command = str(args.get('command') or args.get('cmd') or args.get('code') or '')
                     flags.append('external_execution')
+                    if name == 'cua_run_code':
+                        flags.append('desktop_tool')
+                        if re.search(r'\.(click|doubleClick|drag|press|type|keyPress)\s*\(',command):
+                            flags.append('desktop_input')
                     if CDP.search(command):
                         flags.append('external_cdp')
                     if SOURCE.search(command) and re.search(r'\b(cat|sed|rg|grep|head|tail|less|git\s+(show|diff))\b', command):
@@ -96,13 +102,13 @@ def audit(path):
                     risks.update(flags)
                     sightings = {'index':len(seen),'tool':tool,'flags':flags}
                     findings.append(sightings)
-    return {'calls':dict(calls), 'total':len(seen), 'risks':dict(risks), 'findings':findings,
-            'invalid':invalid, 'status':'review' if invalid or findings or not seen else 'no_flags_observed'}
+    return {'calls':dict(calls), 'total':sum(calls.values()), 'risks':dict(risks), 'findings':findings,
+            'invalid':invalid, 'status':'review' if invalid or findings or not calls else 'no_flags_observed'}
 
 
 async def command(args):
     try:
-        print(json.dumps(audit(args.session),ensure_ascii=False,indent=2))
+        print(json.dumps(audit(args.session, args.turn),ensure_ascii=False,indent=2))
     except (OSError, ValueError) as exc:
         print(str(exc),file=sys.stderr)
         return 2

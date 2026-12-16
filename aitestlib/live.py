@@ -30,14 +30,21 @@ WATCH = r"""(() => {
   };
   const problem = e => e.matches('[aria-invalid=true]') ? label(e) : text(e);
   let timer, previous = '', pending = [], dropped = false, edited = new Set();
+  const ids = new WeakMap();
+  let nextId = 0;
+  const layerId = el => {
+    if (!ids.has(el)) ids.set(el, ++nextId);
+    return ids.get(el);
+  };
   const read = () => {
-    const layer = Array.from(document.querySelectorAll(layers)).filter(visible).pop();
+    const stack = Array.from(document.querySelectorAll(layers)).filter(visible);
+    const layer = stack[stack.length-1];
     const root = layer || document;
     const title = layer && (layer.getAttribute('aria-label') || text(document.getElementById(layer.getAttribute('aria-labelledby')))
       || text(layer.querySelector('.ant-drawer-title,.ant-modal-title,.el-drawer__title,.el-dialog__title,[role=heading],h1,h2,h3')));
     return {
       origin: location.origin, route: (location.pathname + (location.hash.startsWith('#/') ? location.hash.split('?')[0] : '')).slice(0,256),
-      layer: (title || '').slice(0,100), layer_open: !!layer,
+      layer: (title || '').slice(0,100), layer_open: !!layer, layer_stack: stack.map(layerId),
       busy: !!pick(document,'[aria-busy=true],.ant-spin-spinning,.el-loading-mask',1,()=>true).length,
       errors: pick(document,errors,4,problem), notices: pick(document,notices,4,text),
       fields: pick(root,'input:not([type=hidden]),textarea,select,[role=combobox]',24,label),

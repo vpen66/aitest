@@ -54,3 +54,51 @@ class DataLedger:
                      writes=sum(bool(r.get('wrote')) for r in results), ended=int(time.time()))
         self.save(path, entry)
         return entry
+
+
+class WriteAudit:
+    """按浏览器请求计数。工具名仅表示观察窗口，异步请求不推断因果。"""
+    def __init__(self):
+        self.engine = None
+        self.offset = 0
+        self.rows = []
+        self.pending = []
+
+    def collect(self, engine, window='background'):
+        if engine is not self.engine:
+            if self.engine is not None:
+                self.collect(self.engine)
+            self.engine, self.offset = engine, 0
+            self.pending.clear()
+        requests = getattr(engine, 'requests', None)
+        if not isinstance(requests, list):
+            return
+        for req in requests[self.offset:]:
+            if req.get('method') in ('GET', 'HEAD', 'OPTIONS', None):
+                continue
+            row = {'seq':len(self.rows)+1, 'window':window, 'method':req['method'],
+                   'request_id':req.get('id'), 'ts':req.get('ts')}
+            self.rows.append(row)
+            self.pending.append((row, req))
+        self.offset = len(requests)
+        remaining = []
+        for row, req in self.pending:
+            status = req.get('status')
+            if req.get('blocked'):
+                outcome = 'blocked'
+            elif not req.get('finished') or req.get('network_error') or status is None:
+                outcome = 'unknown'
+            elif 200 <= status < 300:
+                outcome = 'http_success'
+            else:
+                outcome = 'http_other'
+            row.update(status=status, outcome=outcome)
+            if not req.get('finished'):
+                remaining.append((row, req))
+        self.pending = remaining
+
+    def summary(self):
+        from collections import Counter
+        counts = Counter(row['outcome'] for row in self.rows)
+        return {'total':len(self.rows), 'outcomes':dict(counts), 'recent':self.rows[-30:],
+                'truncated':len(self.rows)>30, 'needs_readback':len(self.rows)-counts['blocked']}

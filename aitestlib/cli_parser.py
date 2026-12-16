@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import argparse
-import os
 from pathlib import Path
 
 from .cleanup import DEFAULT_RETENTION_DAYS
@@ -43,7 +42,7 @@ from .cli import (
 
 def build_parser():
     p = argparse.ArgumentParser(prog="aitest", description="让 agent 像人一样看页面、点页面")
-    p.add_argument("--endpoint", default=os.environ.get("AITEST_ENDPOINT") or None,
+    p.add_argument("--endpoint",
                    help="固定 CDP 端点（也可设 AITEST_ENDPOINT，未指定时自动发现）")
     p.add_argument("--match", help="按 url/title 子串选择标签页")
     p.add_argument("--site", help="产物写进 .aitest/sites/<站点>/（也可设 AITEST_SITE）")
@@ -62,7 +61,7 @@ def build_parser():
 
     ch = sub.add_parser("chrome", help="定位并启动带调试端口的浏览器（跨平台）")
     ch.add_argument("--port", type=int, help="端口（默认取 --endpoint / AITEST_ENDPOINT，否则 9222；0 为自动分配）")
-    ch.add_argument("--profile", help="profile 目录（默认 AITEST_PROFILE 或 <AITEST_HOME>/chrome-profile）")
+    ch.add_argument("--profile", help="测试目录（默认有头 chrome-profile，无头 chrome-profile-headless，均位于 AITEST_HOME）")
     ch.add_argument("--url", help="启动后打开这个地址")
     ch.add_argument("--browser", help="浏览器可执行文件路径（默认自动查找）")
     ch.add_argument("--timeout", type=float, default=15.0, help="等待调试端口就绪的秒数")
@@ -195,18 +194,28 @@ def build_parser():
     from . import blackbox, dsh_audit
     audit = sub.add_parser('audit-dsh', help='只读审计指定 DSH 会话，输出工具使用与越界线索')
     audit.add_argument('session', type=Path, help='session.v4.jsonl.zstd 或 JSONL')
+    audit.add_argument('--turn',type=int,help='仅统计指定 DSH 用户轮次，保留原会话调用序号')
     audit.set_defaults(func=dsh_audit.command)
     workspace = sub.add_parser('blackbox-init', help='生成独立黑盒工作区、Skill 和 DSH 配置')
     workspace.add_argument('directory', type=Path)
-    workspace.add_argument('--url', required=True)
+    workspace.add_argument('--url', help='可选。指定时锁定站点，省略时在 DSH 对话中提供测试地址')
+    workspace.add_argument('--desktop-profile',type=Path,help='读取现有 cordis.patch.yml 的工具 ID，生成独立桌面补丁预览')
     workspace.set_defaults(func=blackbox.command)
+    launch = sub.add_parser('blackbox-run',help='核对 DSH 专用配置后，在独立 headless 会话运行黑盒验收')
+    launch.add_argument('directory',type=Path)
+    launch.add_argument('--check',action='store_true',help='只检查配置和授权文件，不启动模型和浏览器')
+    launch.add_argument('--task',default='',help='本轮补充任务，不要传入凭据')
+    launch.add_argument('--dsh-home',type=Path,default=Path.home()/'.dsh-aitest-acceptance')
+    launch.set_defaults(func=blackbox.launch)
 
     m = sub.add_parser("mcp-serve", help="以 MCP server 方式运行（stdio）")
-    m.add_argument('--blackbox-root', type=Path, help='仅开放黑盒工具和指定工作区')
-    m.add_argument('--policy', choices=['standard','strict','debug'], default=os.getenv('AITEST_MCP_POLICY','standard'))
+    m.add_argument('--mode', choices=['blackbox','standard'], help='固定工作模式。省略时默认黑盒，可在对话中明确请求普通测试')
+    m.add_argument('--blackbox-root', type=Path, help='指定工作区并锁定黑盒模式。默认自动创建 ~/.aitest/blackbox')
+    m.add_argument('--policy', choices=['standard','strict','debug'],help='显式选择兼容模式的工具策略')
     m.add_argument('--allow-js', action='store_true', help='显式允许 standard 模式运行原始 JS')
-    m.add_argument('--auto-start-url', default=os.environ.get('AITEST_AUTO_START_URL'),
-                   help='首次操作自动启动独立无头浏览器，退出 MCP 时回收。仅限授权测试 URL')
+    m.add_argument('--auto-start-url',
+                   help='首次操作自动启动浏览器，默认显示窗口。仅限授权测试 URL')
+    m.add_argument('--headless',action='store_true',help='固定启动地址时使用持久化无头浏览器。动态会话由 browser_open 指定')
     m.set_defaults(func=cmd_mcp)
 
     gen = sub.add_parser("generate", help="从业务规则和动作生成可运行的场景 YAML")

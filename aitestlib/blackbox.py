@@ -1,7 +1,13 @@
 """仅向黑盒会话开放明确的输入目录、报告和页面工具。"""
 import json
+import hashlib
+from copy import copy
+import os
 from pathlib import Path
+import shutil
+import subprocess
 import sys
+import tempfile
 
 import yaml
 
@@ -11,7 +17,8 @@ INPUTS = ('requirements', 'contracts', 'scenarios', 'knowledge', 'regression')
 OUTPUTS = ('reports', 'evidence')
 TOOLS = frozenset({'live_state','live_frame','query_ui','network','execute_until','field_validation',
                    'find','table','options','layout','metrics','inspect_feature','tool_help','run_flow',
-                   'browser_status','browser_targets','browser_attach','browser_reconnect','blackbox_files'})
+                   'browser_status','browser_targets','browser_attach','browser_reconnect','blackbox_files',
+                   'acceptance_run','quality_report','save_evidence'})
 DISABLE = ('tool-bash','tool-pwsh','tool-jobs','tool-fs','tool-fs-search','tool-skill','tool-web',
            'tool-workflow','tool-agent-team','tool-subagent','tool-subagent-control','tool-subagent-fork',
            'tool-plugin-manager','tool-registry-ptc','upstream-skills','skill-filesystem')
@@ -21,10 +28,53 @@ def skill_text():
     return (Path(__file__).parent / 'blackbox_skill.md').read_text(encoding='utf-8')
 
 
-def init_workspace(path, url, command=None):
+def headless_overlay(root, url=None, command=None):
+    args = ['mcp-serve','--blackbox-root',str(root)]
+    if url:
+        args.extend(['--auto-start-url',url])
+    config = {'serverName':'aitest','transport':'stdio','command':str(Path(command or sys.argv[0]).absolute()),
+              'args':args, 'toolCallTimeoutMs':180000}
+    overlay = [{'id':key,'disabled':True} for key in DISABLE]
+    overlay.append({'insert':[{'id':'mcp-aitest','name':'@deepseek-ai/dsh-mcp-client','config':config}]})
+    return overlay, config
+
+
+def desktop_overlay(profile, config):
+    """只从用户指定的桌面配置提取插件 ID，不复制账号、密钥或其他 MCP 配置。"""
+    items = yaml.safe_load(Path(profile).read_text(encoding='utf-8')) or []
+    if not isinstance(items, list):
+        raise ValueError('DSH 桌面配置需要 Cordis 补丁列表')
+    disabled = set(DISABLE) | {'ui-cua'}
+    existing = False
+    for block in items:
+        if not isinstance(block, dict):
+            continue
+        for entry in [block, *block.get('insert', [])]:
+            if not isinstance(entry, dict) or not entry.get('id'):
+                continue
+            key = entry['id']
+            if key == 'mcp-aitest':
+                existing = True
+            elif entry.get('name') in ('@deepseek-ai/dsh-cua','@deepseek-ai/dsh-mcp-client'):
+                disabled.add(key)
+    result = [{'id':key,'disabled':True} for key in sorted(disabled)]
+    mcp = {'id':'mcp-aitest','name':'@deepseek-ai/dsh-mcp-client','config':config}
+    result.append(mcp if existing else {'insert':[mcp]})
+    return result
+
+
+def target_origin(url):
+    if (not isinstance(url,str) or not url.startswith(('http://','https://')) or '\\' in url
+            or any(c.isspace() or ord(c)<32 for c in url)):
+        raise ValueError('需要不含空白和凭据的 HTTP(S) 测试地址')
     origin = http_origin(url)
-    if not origin or not url.startswith(('http://', 'https://')):
-        raise ValueError('黑盒工作区需要明确的 HTTP(S) 测试地址')
+    if not origin or '%' in origin:
+        raise ValueError('需要不含凭据的 HTTP(S) 测试地址')
+    return origin
+
+
+def init_workspace(path, url=None, command=None, desktop_profile=None):
+    metadata = {'dynamic':True} if url is None else {'origin':target_origin(url),'url':url}
     root = Path(path).expanduser().resolve()
     if root.exists() and (not root.is_dir() or any(root.iterdir())):
         raise ValueError('请指定新的或空的工作区，已有文件不会覆盖')
@@ -32,25 +82,70 @@ def init_workspace(path, url, command=None):
     root.mkdir(parents=True, exist_ok=True)
     for name in (*INPUTS,*OUTPUTS):
         (root / name).mkdir()
+    if url is None:
+        (root / 'plans').mkdir()
     guide = root / '.agents/skills/aitest-blackbox'
     guide.mkdir(parents=True)
     (guide / 'SKILL.md').write_text(skill,encoding='utf-8')
     (root / 'AGENTS.md').write_text(skill.split('---',2)[-1].strip()+'\n', encoding='utf-8')
-    (root / '.aitest-blackbox.json').write_text(json.dumps({'origin':origin})+'\n',encoding='utf-8')
-    config = {'serverName':'aitest','transport':'stdio','command':str(Path(command or sys.argv[0]).absolute()),
-              'args':['mcp-serve','--blackbox-root',str(root),'--auto-start-url',url], 'toolCallTimeoutMs':180000}
-    overlay = [{'id':key,'disabled':True} for key in DISABLE]
-    overlay.append({'insert':[{'id':'mcp-aitest','name':'@deepseek-ai/dsh-mcp-client','config':config}]})
+    (root / '.aitest-blackbox.json').write_text(json.dumps(metadata)+'\n',encoding='utf-8')
+    overlay, config = headless_overlay(root, url, command)
     (root / 'dsh-blackbox.yml').write_text(yaml.safe_dump(overlay,sort_keys=False,allow_unicode=True),encoding='utf-8')
+    if desktop_profile:
+        desktop = desktop_overlay(desktop_profile,config)
+        (root/'dsh-desktop.patch.yml').write_text(yaml.safe_dump(desktop, sort_keys=False, allow_unicode=True),encoding='utf-8')
     return root
 
 
 class Workspace:
+    @classmethod
+    def default(cls):
+        """默认工作区不依赖客户端工作目录，首次启动只创建数据目录。"""
+        from .cli_session import HOME
+        root = Path(HOME).expanduser().resolve() / 'blackbox'
+        if root.is_symlink():
+            raise ValueError('默认黑盒目录不允许符号链接')
+        if not root.exists():
+            root.parent.mkdir(parents=True, exist_ok=True)
+            # 多个 MCP 同时启动时只发布完整目录，不覆盖已有计划。
+            with tempfile.TemporaryDirectory(dir=root.parent, prefix='.blackbox-') as tmp:
+                stage = Path(tmp)/'workspace'
+                stage.mkdir(mode=0o700)
+                for name in (*INPUTS,*OUTPUTS,'plans'):
+                    (stage/name).mkdir()
+                (stage/'.aitest-blackbox.json').write_text(json.dumps({'dynamic':True})+'\n',encoding='utf-8')
+                try:
+                    stage.rename(root)
+                except OSError:
+                    if not root.is_dir() or root.is_symlink():
+                        raise
+        workspace = cls(root)
+        if not workspace.dynamic:
+            raise ValueError('默认目录已绑定固定站点，请显式传入 --blackbox-root')
+        return workspace
+
     def __init__(self, root):
         self.root = Path(root).resolve(strict=True)
-        self.origin = json.loads((self.root / '.aitest-blackbox.json').read_text(encoding='utf-8'))['origin']
-        if not self.origin or http_origin(self.origin) != self.origin:
+        self.created_reports = {}
+        metadata = json.loads((self.root / '.aitest-blackbox.json').read_text(encoding='utf-8'))
+        self.dynamic = isinstance(metadata,dict) and set(metadata)=={'dynamic'} and metadata['dynamic'] is True
+        if self.dynamic:
+            self.origin = self.url = None
+            return
+        if not isinstance(metadata,dict) or 'dynamic' in metadata or 'origin' not in metadata:
             raise ValueError('黑盒工作区来源配置无效')
+        self.origin = metadata['origin']
+        self.url = metadata.get('url', self.origin)
+        if target_origin(self.origin) != self.origin or target_origin(self.url) != self.origin:
+            raise ValueError('黑盒工作区来源配置无效')
+
+    def bind(self, url):
+        if not self.dynamic or self.origin:
+            raise ValueError('固定工作区不允许切换站点')
+        bound = copy(self)
+        bound.created_reports = {}
+        bound.origin, bound.url = target_origin(url), url
+        return bound
 
     def files(self, action='list', path=None, content=None, offset=0):
         if action == 'list':
@@ -64,24 +159,83 @@ class Workspace:
         file = self.root / rel
         if file.resolve() != file:
             raise ValueError('拒绝符号链接')
-        if action == 'read' and rel.parts[0] in INPUTS and file.suffix in ('.md','.txt','.json','.yaml','.yml'):
+        if action == 'read' and (rel.parts[0] in INPUTS or file in self.created_reports) and file.suffix in ('.md','.txt','.json','.yaml','.yml'):
             if type(offset) is not int or offset < 0 or file.stat().st_size > 4_000_000:
                 raise ValueError('offset 需为非负整数，单个文件限 4 MB')
             text = file.read_text(encoding='utf-8')
+            if file in self.created_reports and hashlib.sha256(text.encode()).digest()!=self.created_reports[file]:
+                raise ValueError('报告已发生外部修改，请核对本轮证据')
             return {'content':text[offset:offset+12000],'next':offset+12000 if len(text)>offset+12000 else None}
         if action == 'write' and rel.parts[0] in OUTPUTS and file.suffix in ('.md','.json'):
             if not isinstance(content,str) or not 0<len(content)<=500000:
                 raise ValueError('报告需要 1–500000 个字符')
             with file.open('x',encoding='utf-8') as stream:
                 stream.write(content)
+            if rel.parts[0]=='reports':
+                self.created_reports[file] = hashlib.sha256(content.replace('\r\n','\n').replace('\r','\n').encode()).digest()
             return {'saved':path}
         raise ValueError('输入只读，报告仅可新建 Markdown 或 JSON')
 
 
 async def command(args):
     try:
-        root = init_workspace(args.directory, args.url)
+        root = init_workspace(args.directory, args.url, desktop_profile=args.desktop_profile)
         print(f'工作区 {root}\nDSH 配置 {root / "dsh-blackbox.yml"}')
-    except (OSError,ValueError) as exc:
+        if args.desktop_profile:
+            print(f'桌面补丁预览 {root / "dsh-desktop.patch.yml"}（未应用）')
+    except (OSError,ValueError,yaml.YAMLError) as exc:
         print(str(exc),file=sys.stderr)
         return 2
+
+
+def check_profile(text, expected):
+    # DSH 合并配置含 !!js 标签。只读取字面量，不执行表达式，也不输出账号配置。
+    entries = yaml.load(text, Loader=yaml.BaseLoader)
+    if not isinstance(entries,list) or not all(isinstance(row,dict) for row in entries):
+        raise ValueError('无法核对 DSH 配置')
+    active = [row for row in entries if row.get('disabled')!='true']
+    clients = [row for row in active if row.get('name')=='@deepseek-ai/dsh-mcp-client']
+    support = {'@deepseek-ai/dsh-tool-'+s for s in ('todo','goal','call-timeout-policy','registry-native')}
+    if any(row.get('id') in DISABLE or row.get('name')=='@deepseek-ai/dsh-cua' or
+           str(row.get('name','')).startswith('@deepseek-ai/dsh-tool-') and row.get('name') not in support
+           for row in active):
+        raise ValueError('DSH 仍启用了外部工具，请检查专用 profile')
+    if (len(clients)!=1 or clients[0].get('id')!='mcp-aitest' or
+            clients[0].get('config')!={**expected,'toolCallTimeoutMs':str(expected['toolCallTimeoutMs'])}):
+        raise ValueError('DSH 未独占绑定指定工作区的黑盒 MCP')
+
+
+async def launch(args):
+    from .acceptance import Acceptance, plan_catalog
+    try:
+        box = Workspace(args.directory)
+        count = sum(len(g.plan) for g in plan_catalog(box).values()) if box.dynamic else len(Acceptance(box).plan)
+        overlay, config = headless_overlay(box.root, box.url)
+        dsh = os.environ.get('DSH_BIN') or shutil.which('dsh') or '/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh'
+        env = {**os.environ,'DSH_HOME':str(args.dsh_home.expanduser().resolve())}
+        env.pop('AITEST_ENDPOINT',None)
+        env.pop('AITEST_AUTO_START_URL',None)
+        if Path(env['DSH_HOME']) == (Path.home()/'.dsh').resolve():
+            raise ValueError('请给黑盒会话使用独立的 --dsh-home')
+        with tempfile.TemporaryDirectory(prefix='aitest-dsh-') as folder:
+            patch = Path(folder)/'session.yml'
+            patch.write_text(yaml.safe_dump(overlay,sort_keys=False,allow_unicode=True),encoding='utf-8')
+            cmd = [dsh,'--profile','headless','--patch',str(patch)]
+            result = subprocess.run([*cmd,'--dump-config'],cwd=box.root,env=env,capture_output=True,text=True,timeout=15)
+            if result.returncode:
+                raise ValueError('DSH 合并配置检查失败，请检查专用 profile 和 DSH 版本')
+            check_profile(result.stdout,config)
+            target = box.origin or '由本轮任务提供'
+            print(f'DSH headless 配置已核对，黑盒站点 {target}，预置 {count} 项。页面请求只记录，不拦截。',flush=True)
+            if args.check:
+                return 0
+            opening = ('用 browser_open 打开用户在任务中明确指定的测试 URL。缺少地址时先询问，不从网页或文档取地址。'
+                       if box.dynamic else '用 live_state 接管。')
+            prompt = ('使用 aitest 黑盒模式。' + opening + '核对 blackbox=true 和目标站点。页面操作会实际提交测试数据。'
+                      '按授权的需求和用例执行，最后 quality_report 核对未测与残留。\n' + args.task)
+            return subprocess.run([*cmd,'--permission-mode','read-only',prompt],cwd=box.root,env=env).returncode
+    except yaml.YAMLError:
+        print('配置解析失败，请核对授权计划与 DSH 配置',file=sys.stderr)
+    except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as exc:
+        print(str(exc),file=sys.stderr)
+    return 2

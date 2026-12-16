@@ -66,7 +66,9 @@ def expand(cases):
     return result
 
 
-async def field_validation(eng, field, cases, restore=True, settle_ms=300, stop=None):
+async def field_validation(eng, field, cases, restore=True, settle_ms=300, stop=None, validation_trigger='auto'):
+    if validation_trigger not in ('auto','input','blur','change','submit'):
+        raise ValueError('validation_trigger 支持 auto、input、blur、change、submit')
     if not isinstance(field, str) or not field.strip() or type(restore) is not bool:
         raise ValueError('field 需要字段名，restore 需要布尔值')
     if type(settle_ms) is not int or not 50 <= settle_ms <= 2000:
@@ -97,8 +99,24 @@ async def field_validation(eng, field, cases, restore=True, settle_ms=300, stop=
                 raise RuntimeError(event['kind'])
         return state
 
-    async def apply(value):
+    async def apply(value, restoring=False):
         await eng.fill(field, value, native_only=True)
+        await read()
+        trigger = 'blur' if validation_trigger == 'auto' else validation_trigger
+        if trigger != 'input':
+            # submit 只触发浏览器内建表单约束检查，不点击保存，不派发提交请求。
+            if restoring and trigger == 'submit':
+                trigger = 'blur'
+            result = await eng.ev('''((label,trigger) => {
+                const c = window.__ait.field(label)?.control;
+                if (!c) return false;
+                if (trigger === 'change') c.dispatchEvent(new Event('change',{bubbles:true}));
+                if (trigger === 'blur' && c.getRootNode().activeElement === c) c.blur();
+                if (trigger === 'submit') (c.form || c).reportValidity();
+                return true;
+            })(''' + json.dumps(field) + ',' + json.dumps(trigger) + ')')
+            if not result:
+                raise RuntimeError('field_changed')
         if not await ready(eng, 3):
             raise RuntimeError('not_ready')
         deadline = time.monotonic() + settle_ms / 1000
@@ -111,11 +129,20 @@ async def field_validation(eng, field, cases, restore=True, settle_ms=300, stop=
             if stop and stop.is_set():
                 reason = 'cancelled'
                 break
-            previous = (await read())['value']
+            baseline = await read()
+            previous = baseline['value']
+            # 仅改变生成的占位字符，避免连续长度测试把组件截断与完全未写入混为一谈。
+            if 'length' in cases[index-1] and previous and value.startswith(previous):
+                value = 'B' * len(value)
+            seq = eng.live.seq
             dirty = True
             state = await apply(value)
             matched = state['value'] == value
             outcome = classify(value, previous, state)
+            if (state['invalid'] and state['error'] and state['error'] == baseline['error'] and previous != value
+                    and not any(e['kind']=='validation_error' and e.get('text') == state['error']
+                                for e in eng.live.after(seq)) and outcome == 'validation_error'):
+                outcome = 'unconfirmed_error'
             wanted = {'valid':'accepted','invalid':'validation_error','required':'validation_error'}.get(expect, expect)
             ok = outcome == wanted and (not error or error in state['error'])
             rows.append({'index':index, 'length':len(value), 'expect':expect, 'invalid':state['invalid'],
@@ -130,11 +157,11 @@ async def field_validation(eng, field, cases, restore=True, settle_ms=300, stop=
                 try:
                     current = await read()
                     if current['value'] != original['value']:
-                        current = await apply(original['value'])
+                        current = await apply(original['value'], restoring=True)
                     recovery = 'verified' if current['value'] == original['value'] else 'failed'
                 except (RuntimeError, OSError, asyncio.TimeoutError):
                     recovery = 'blocked'
     passed = sum(1 for r in rows if r['ok'])
     return {'status':'paused' if reason else 'passed' if passed == len(inputs) and recovery not in ('blocked','failed') else 'review',
-            'field':field, 'reason':reason, 'passed':passed, 'total':len(inputs), 'cases':rows,
+            'field':field, 'trigger':validation_trigger, 'reason':reason, 'passed':passed, 'total':len(inputs), 'cases':rows,
             'restore':recovery, 'writes':len(eng.writes_since(mark))}

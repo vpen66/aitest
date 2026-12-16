@@ -15,7 +15,7 @@ from .discovery import endpoint_candidates, loopback_endpoint, resolve_browser
 from .fixtures import fixture_image
 from .report import format_dump
 from .scenario import CONTROL_ACTIONS
-from .cli_session import (HOME, PROFILE, _active_profile, _connect, _endpoint_port, _open,
+from .cli_session import (HOME, PROFILE, HEADLESS_PROFILE, _active_profile, _connect, _endpoint_port, _open,
                           load_session, save_session)
 
 # ---------------- 单条命令 ----------------
@@ -121,18 +121,19 @@ async def cmd_chrome(args):
         print(browser.NOT_FOUND_HINT, file=sys.stderr)
         return 2
 
-    profile = os.path.abspath(os.path.expanduser(os.path.expandvars(
-        args.profile or PROFILE)))
-    default_profile = os.path.abspath(os.path.join(HOME, "chrome-profile"))
-    profile_source = ("--profile" if args.profile
-                      else "AITEST_PROFILE" if os.environ.get("AITEST_PROFILE") else "默认")
+    headless = getattr(args,'headless',False)
+    selected = HEADLESS_PROFILE if headless else PROFILE
+    env_name = 'AITEST_HEADLESS_PROFILE' if headless else 'AITEST_PROFILE'
+    profile = os.path.abspath(os.path.expanduser(os.path.expandvars(args.profile or selected)))
+    default_profile = os.path.abspath(os.path.join(HOME,'chrome-profile-headless' if headless else 'chrome-profile'))
+    profile_source = '--profile' if args.profile else env_name if os.environ.get(env_name) else '默认'
 
     port = args.port if args.port is not None else _endpoint_port(args.endpoint or DEFAULT_ENDPOINT)
     if not 0 <= port <= 65535:
         print("✗ --port 需要 0 到 65535 的整数", file=sys.stderr)
         return 2
     extra = browser.extra_args_from_env()
-    if getattr(args, 'headless', False):
+    if headless:
         from .unattended import HEADLESS_ARGS
         extra.extend(HEADLESS_ARGS)
     if args.no_sandbox:
@@ -225,6 +226,7 @@ async def cmd_env(args):
     profile = _active_profile(session)
     print(f"AITEST_HOME      {HOME}")
     print(f"AITEST_PROFILE   {os.environ.get('AITEST_PROFILE') or '（未设置，profile 跟随 AITEST_HOME）'}")
+    print(f"AITEST_HEADLESS_PROFILE  {HEADLESS_PROFILE}")
     print(f"AITEST_ENDPOINT  {args.endpoint or '自动发现'}")
     try:
         print(f"artifacts        {paths.display(paths.resolve(Path.cwd(), site=args.site))}")

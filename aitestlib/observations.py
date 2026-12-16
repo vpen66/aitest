@@ -29,6 +29,9 @@ def check(engine, spec, dump, mark) -> list[str]:
         elif key == "route":
             if str(want) not in (dump.get("route") or ""):
                 fails.append(f"路由 {dump.get('route')} 不含 {want}")
+        elif key == 'busy':
+            if dump.get('busy') is not want:
+                fails.append(f"加载状态 {dump.get('busy')} ≠ {want}")
         elif key == 'route_not':
             if not dump.get('route') or want in dump['route']:
                 fails.append(f"路由 {dump.get('route')} 应不含 {want}")
@@ -128,8 +131,8 @@ def check(engine, spec, dump, mark) -> list[str]:
 
 
 _NETWORK_CHECKS = {"request", "response", "write", "no_write"}
-_LIGHT_CHECKS = {"route", "route_not", "layer", "notification", "message", "error", "origin", "tooltip"}
-_CONTROL_CHECKS = {"checkbox", "radio", "switch", "table"}
+_LIGHT_CHECKS = {"route", "route_not", "busy", "layer", "notification", "message", "error", "origin", "tooltip"}
+_CONTROL_CHECKS = {"checkbox", "radio", "switch", "table", "tree_check"}
 _CHECKS = _NETWORK_CHECKS | _LIGHT_CHECKS | _CONTROL_CHECKS | {"rows", "columns", "layer_rows", "field", "text",
                                                                "no_text"}
 
@@ -151,22 +154,49 @@ def _choice_expected(kind: str, spec: dict) -> bool:
 
 
 def _validate_table_check(spec):
-    if (not isinstance(spec, dict) or spec.keys() - {"query", "scope", "selector", "rows", "matches"}
-            or not ({"rows", "matches"} & spec.keys())):
-        raise ValueError("table 条件需要 rows 或 matches，可附加 query、scope、selector")
+    if (not isinstance(spec, dict) or spec.keys() - {"query", "scope", "selector", "rows", "matches", "order"}
+            or not ({"rows", "matches", "order"} & spec.keys())):
+        raise ValueError("table 条件需要 rows、matches 或 order，可附加 query、scope、selector")
+    if 'order' in spec:
+        order = spec['order']
+        if (not isinstance(order,list) or not 2<=len(order)<=50 or
+                any(not isinstance(v,str) or not v.strip() for v in order) or len(set(order))!=len(order)):
+            raise ValueError('table.order 需要 2–50 个唯一的单元格文本')
     for key in spec.keys() & {"rows", "matches"}:
         if type(spec[key]) is not int or spec[key] < 0:
             raise ValueError(f"table.{key} 需要非负整数")
 
 
+def validate_tree(spec, *, action=False):
+    if (not isinstance(spec,dict) or spec.keys()-{'path','checked','scope'} or
+            not isinstance(spec.get('path'),list) or not spec['path'] or
+            any(not isinstance(v,str) or not v.strip() for v in [spec.get('scope','default'),*spec['path']]) or
+            (type(spec.get('checked')) is not bool and (action or spec.get('checked')!='mixed'))):
+        raise ValueError('tree_check 需要非空 path 数组和布尔 checked，断言时还可用 mixed')
+
+
 async def _control_failures(engine, kind: str, spec, read_only: bool = True) -> list[str]:
+    if kind=='tree_check':
+        state = await engine.tree_check(**spec,read_only=True)
+        return [] if state['count']==1 and state['checked']==spec['checked'] else [f'树节点状态不符 {state}']
     if kind == "checkbox":
         return await _checkbox_failures(engine, spec, read_only=read_only)
     if kind == "table":
         query = {key: spec[key] for key in ("query", "scope", "selector") if key in spec}
-        result = await engine.table(**query, limit=0)
+        result = await engine.table(**query, limit=50 if 'order' in spec else 0)
         if result["count"] != 1:
             return [f"命中 {result['count']} 张表，期望 1 张，可指定 selector"]
+        if 'order' in spec:
+            positions = []
+            if result['matched']>len(result['rows']):
+                return ['排序验证范围超出 50 行，请缩小范围']
+            for text in spec['order']:
+                hits = [i for i,row in enumerate(result['rows']) if text in row]
+                if len(hits)!=1:
+                    return [f'排序目标 {text} 命中 {len(hits)} 行']
+                positions.extend(hits)
+            if positions!=sorted(set(positions)):
+                return [f'行顺序不符，实际位置 {positions}']
         return [f"表格 {key}={result[field]} ≠ {spec[key]}" for key, field in (("rows", "rowCount"), ("matches", "matched"))
                 if key in spec and spec[key] != result[field]]
     expected = _choice_expected(kind, spec)
@@ -178,7 +208,7 @@ async def _control_failures(engine, kind: str, spec, read_only: bool = True) -> 
     return []
 
 
-async def _checkbox_failures(engine, spec, read_only: bool) -> list[str]:
+def checkbox_specs(spec):
     items = spec if isinstance(spec, list) else [spec]
     if not items:
         raise ValueError("checkbox 至少需要一个控件")
@@ -191,13 +221,17 @@ async def _checkbox_failures(engine, spec, read_only: bool) -> list[str]:
         if not all(isinstance(item[k], str) and item[k].strip() for k in keys) or keys not in (
                 {"selector"}, {"row", "column"}, {"group", "row", "column"}):
             raise ValueError("checkbox 需要 selector 或 row + column（可带 group）")
+    return items
+
+
+async def _checkbox_failures(engine, spec, read_only: bool) -> list[str]:
     fails = []
-    for item in items:
+    for item in checkbox_specs(spec):
         state = await engine.checkbox(**item, read_only=read_only)
         label = item.get("selector") or " / ".join(item[k] for k in ("group", "row", "column") if k in item)
         if state["count"] != 1:
             fails.append(f"复选框 {label} 命中 {state['count']} 个，期望 1 个")
-        elif state["checked"] != item["checked"]:
+        elif state.get('mixed') or state["checked"] != item["checked"]:
             fails.append(f"复选框 {label} 状态不符，期望 checked={item['checked']}")
     return fails
 
@@ -209,6 +243,12 @@ def _condition_keys(spec) -> set[str]:
         raise ValueError("条件需要一个非空对象或可见文本")
     if unknown := spec.keys() - _CHECKS:
         raise ValueError(f"未知条件：{', '.join(sorted(unknown))}。可用条件 {', '.join(sorted(_CHECKS))}")
+    if 'checkbox' in spec:
+        checkbox_specs(spec['checkbox'])
+    if 'tree_check' in spec:
+        validate_tree(spec['tree_check'])
+    if 'busy' in spec and type(spec['busy']) is not bool:
+        raise ValueError('busy 需要布尔值')
     if 'route_not' in spec and (not isinstance(spec['route_not'], str) or not spec['route_not'].strip()):
         raise ValueError('route_not 需要非空路由文本')
     for key in ("response", "request"):
@@ -264,6 +304,8 @@ async def observe(engine, spec, mark: int, timeout: float = 0) -> tuple[dict, li
                 light = snapshot_keys <= (_LIGHT_CHECKS | _NETWORK_CHECKS)
                 read = engine.state() if light else engine.dump()
                 snapshot = await asyncio.wait_for(read, remaining) if timeout else await read
+                if 'busy' in snapshot_keys and 'busy' not in snapshot:
+                    snapshot['busy'] = (await engine.live_sync())['busy']
             fails = check(engine, snapshot_spec, snapshot, mark)
             for key in sorted(control_keys):
                 read = _control_failures(engine, key, spec[key])

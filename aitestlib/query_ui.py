@@ -3,7 +3,7 @@ import json
 
 
 DETAILS = ('styles', 'bounds', 'attributes', 'text')
-SECTIONS = ('fields', 'values', 'buttons', 'validation', 'dialogs', 'tabs', 'loading', 'options', *DETAILS)
+SECTIONS = ('fields', 'values', 'buttons', 'validation', 'dialogs', 'tabs', 'loading', 'options', 'matrix', 'tree', 'images', *DETAILS)
 
 QUERY = r'''(({scope, include, query, limit, selector}) => {
   const A = window.__ait, layer = A.layer();
@@ -55,7 +55,8 @@ QUERY = r'''(({scope, include, query, limit, selector}) => {
       const item = e.closest('.ant-form-item,.el-form-item,.form-group');
       const captionNode = item?.querySelector('label,.el-form-item__label,.ant-form-item-label');
       const caption = captionNode?.contains(e) ? name(e) : A.txt(captionNode);
-      const label = (e.getAttribute('aria-label') || caption || (e.matches('input,textarea,select') ? name(e) : '')
+      const own = e.matches('[type=checkbox],[type=radio]') ? A.txt(e.closest('label') || e.labels?.[0]) : '';
+      const label = (own || e.getAttribute('aria-label') || caption || (e.matches('input,textarea,select') ? name(e) : '')
         || e.placeholder || e.name || e.id || e.tagName).slice(0,100);
       const type = e.getAttribute('role') || e.type || e.tagName.toLowerCase();
       const field = {label, type, disabled:disabled(e), readonly:!!e.readOnly || e.matches('[aria-readonly=true]'),
@@ -86,6 +87,24 @@ QUERY = r'''(({scope, include, query, limit, selector}) => {
   if (wants('dialogs')) collect('dialogs',A.query(document,'dialog[open],[role=dialog],[role=alertdialog],.ant-drawer-open,.ant-modal-wrap,.el-drawer,.el-dialog')
     .filter(e => A.rendered(e)),e => ({name:A.layerTitle(e).slice(0,100),active:e===layer}));
   if (wants('loading')) out.loading = visible(root,'[aria-busy=true],.ant-spin-spinning,.el-loading-mask').length > 0;
+  if (wants('tree')) {
+    const nodes = A.treeChecks(root).filter(c => !(scope==='page' && layer && A.within(c.el,layer))
+      && matches(c.path.join(' ')) && (!selector || c.el.closest(selector)));
+    out.tree = nodes.slice(0,limit).map(({path,checked,disabled})=>({path,checked,disabled}));
+    if (nodes.length>limit) out.truncated.push('tree');
+  }
+  if (wants('images')) collect('images',visible(root,selector || 'img,canvas,svg,[role=img]'),e=>{
+    const r=e.getBoundingClientRect();
+    return {name:name(e),tag:e.localName,x:Math.round(r.x),y:Math.round(r.y),width:Math.round(r.width),height:Math.round(r.height)};
+  });
+  if (wants('matrix')) {
+    const cells = root ? A.matrixCheckboxes(root).filter(c => A.rendered(c.el) &&
+      !(scope === 'page' && layer && A.within(c.el,layer)) && matches([c.group,c.row,c.column].join(' '))) : [];
+    out.matrix = cells.slice(0,limit).map(({el,group,row,column}) => ({group,row,column,
+      checked:el.checked ?? el.matches('[aria-checked=true]'), disabled:disabled(el),
+      mixed:!!el.indeterminate || el.matches('[aria-checked=mixed]')}));
+    if (cells.length>limit) out.truncated.push('matrix');
+  }
   return out;
 })'''
 
@@ -94,14 +113,17 @@ def query_options(scope='active', include=None, query='', limit=24, selector=Non
     if scope not in ('active', 'layer', 'page') or not isinstance(query, str):
         raise ValueError('scope 支持 active、layer、page，query 需要文本')
     if include is None:
-        include = ['text','bounds'] if selector else [s for s in SECTIONS if s not in ('values', 'options', *DETAILS)]
+        include = ['text','bounds'] if selector else [s for s in SECTIONS if s not in ('values', 'options','matrix','tree','images', *DETAILS)]
+    if isinstance(include,str):
+        include = [include]
     if not isinstance(include, list) or not include or any(s not in SECTIONS for s in include):
         raise ValueError(f'include 需要非空数组，支持 {SECTIONS}')
-    if type(limit) is not int or not 1 <= limit <= 50:
-        raise ValueError('limit 需要 1–50 的整数')
+    if type(limit) is not int or limit<1:
+        raise ValueError('limit 需要正整数')
+    limit = min(limit,50)
     if selector is not None and (not isinstance(selector,str) or not selector.strip() or len(selector)>300
-                                 or not set(include).intersection(DETAILS)):
-        raise ValueError('selector 仅定位 elements，include 请包含 styles、bounds、attributes 或 text')
+                                 or not set(include).intersection((*DETAILS,'tree','images'))):
+        raise ValueError('selector 用于 elements、tree 或 images')
     return dict(scope=scope, include=include, query=query, limit=limit, selector=selector)
 
 

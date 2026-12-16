@@ -13,6 +13,29 @@ PRIVATE = re.compile(r'password|passcode|passwd|pwd|token|secret|authorization|c
 SECRET_VALUE = re.compile(r'Bearer\s+|eyJ[\w-]+\.[\w-]+\.|-----BEGIN |\b1[3-9]\d{9}\b|[\w.+-]+@[\w.-]+\.|[\w+/=-]{32,}', re.I)
 
 
+def sanitized_body(body):
+    """黑盒只缓存可检查的 JSON 结构。敏感字段在进入缓存前脱敏，与请求地址无关。"""
+    def clean(value):
+        if isinstance(value, dict):
+            return {key: None if PRIVATE.search(re.sub(r'[^\w]|_', '', key)) else clean(item)
+                    for key,item in value.items() if not SECRET_VALUE.search(key)}
+        if isinstance(value, list):
+            return [clean(item) for item in value]
+        if isinstance(value, str) and SECRET_VALUE.search(value):
+            return '<redacted>'
+        return value
+
+    if len(body)>256_000:
+        return '<unavailable>'
+    try:
+        data = json.loads(body)
+        if not isinstance(data,(list,dict)):
+            return '<unavailable>'
+        return json.dumps(clean(data),ensure_ascii=False,separators=(',',':'))
+    except (ValueError,RecursionError):
+        return '<unavailable>'
+
+
 def structure(data):
     """只返回可查询的路径和类型，数组以首项举例，不展开敏感分支。"""
     paths = {}
@@ -47,6 +70,10 @@ def structure(data):
 
 
 def response_fields(requests, *, path, fields=None, method='GET', status=200, origin=None, request_id=None, view=None):
+    if isinstance(fields,str):
+        fields = [fields]
+    if isinstance(fields,list):
+        fields = [re.sub(r'\[(\d+)\]',r'.\1',key).lstrip('.') if isinstance(key,str) else key for key in fields]
     if (not isinstance(path, str) or not path.startswith('/') or urlsplit(path).path != path
             or not isinstance(method, str) or not method.strip() or type(status) is not int):
         raise ValueError('network.fields 需要精确路径 path、method 和整数 status')
@@ -83,7 +110,7 @@ def response_fields(requests, *, path, fields=None, method='GET', status=200, or
         return {**result, 'state':'ready', **structure(data)}
     for key in fields:
         value = value_at(data, key)
-        if PRIVATE.search(re.sub(r'[^\w]|_', '', key)) or isinstance(value, str) and SECRET_VALUE.search(value):
+        if PRIVATE.search(re.sub(r'[^\w]|_', '', key)) or isinstance(value, str) and (value=='<redacted>' or SECRET_VALUE.search(value)):
             item = {'redacted':True}
         elif value is _MISSING:
             item = {'missing':True}

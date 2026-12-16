@@ -274,15 +274,16 @@ class SelectControls:
           const el = visible[0];
           const state = typeof el.checked === 'boolean' ? el.checked
             : el.getAttribute('aria-checked') === 'true';
-          if (!scroll) return {{count: 1, checked: state}};
+          const mixed = !!el.indeterminate || el.matches('[aria-checked=mixed]');
+          if (!scroll) return {{count: 1, checked: state, mixed}};
           const target = el.closest('label') || el;
           const {{x, y}} = A.rect(target);
-          return {{count: 1, checked: state, x, y,
+          return {{count: 1, checked: state, mixed, x, y,
                    ready: window.__ait.within(window.__ait.hit(x, y), target),
                    disabled: el.matches(':disabled, [aria-disabled=true]')}};
         }}"""
         state = await self.ev(f"({locate})({str(not read_only).lower()})")
-        if state["count"] != 1 or read_only or state["checked"] == checked:
+        if state["count"] != 1 or read_only or (not state.get('mixed') and state["checked"] == checked):
             return state
         if state["disabled"] or not state["ready"]:
             raise RuntimeError(f"复选框不可操作：{selector or ' / '.join((group, row, column))}")
@@ -290,6 +291,34 @@ class SelectControls:
         deadline = time.monotonic() + 0.5
         while True:
             state = await self.ev(f"({locate})(false)")
-            if state.get("checked") == checked or time.monotonic() >= deadline:
+            if (state.get("checked") == checked and not state.get('mixed')) or time.monotonic() >= deadline:
                 return state
             await asyncio.sleep(0.05)
+
+    async def tree_check(self, path, checked, *, scope=None, read_only=False):
+        await self.ensure()
+        wanted = ([scope] if scope else []) + path
+        locate = r'''((path,position) => {
+          const A=window.__ait, nodes=A.treeChecks(A.layer() || document);
+          const hits=nodes.filter(n=>n.path.length===path.length && path.every((s,i)=>A.norm(s)===A.norm(n.path[i])));
+          if(hits.length!==1) return {count:hits.length,candidates:nodes.filter(n=>A.norm(n.path.at(-1))===A.norm(path.at(-1))).slice(0,8).map(n=>n.path)};
+          const {el,checked,disabled}=hits[0], state={count:1,checked,disabled,path:hits[0].path};
+          if (!position) return state;
+          const target=el.closest('label') || el;
+          const {x,y}=A.rect(target);
+          return {...state,x,y,ready:!A.animating(target) && A.within(A.hit(x,y),target)};
+        })'''
+        async def read(position=False):
+            return await self.ev(f'{locate}({json.dumps(wanted)},{json.dumps(position)})')
+        state = await read(not read_only)
+        if read_only or state['count']!=1 or state['checked']==checked:
+            return state
+        if state['disabled'] or not state['ready']:
+            raise RuntimeError('树节点禁用、动画中或被遮挡，未点击')
+        await self._mouse(state['x'],state['y'])
+        deadline = time.monotonic()+.8
+        while True:
+            state = await read()
+            if state.get('checked')==checked or time.monotonic()>=deadline:
+                return state
+            await self.wait_change(.05)

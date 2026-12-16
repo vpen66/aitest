@@ -20,14 +20,14 @@ def run():
         site.mkdir()
         (site / 'index.html').write_text(HTML, encoding='utf-8')
         box = tmp / 'box'
-        env = {**os.environ, 'AITEST_HOME':folder, 'TMPDIR':folder, 'AITEST_ENDPOINT':''}
+        env = {**os.environ, 'AITEST_HOME':folder,'AITEST_HEADLESS_PROFILE':'', 'TMPDIR':folder, 'AITEST_ENDPOINT':''}
         with ThreadingHTTPServer(('127.0.0.1',0),partial(Probe,directory=str(site))) as web:
             web.samples = 0
             Thread(target=web.serve_forever, daemon=True).start()
             origin = f'http://127.0.0.1:{web.server_port}'
             subprocess.run([cli,'blackbox-init',box,'--url',origin],env=env,check=True)
             config = yaml.safe_load((box/'dsh-blackbox.yml').read_text())[-1]['insert'][0]['config']
-            p = subprocess.Popen([config['command'], *config['args']],env=env,cwd=box,text=True,
+            p = subprocess.Popen([config['command'], *config['args'],'--headless'],env=env,cwd=box,text=True,
                                  stdin=subprocess.PIPE,stdout=subprocess.PIPE)
             counter = 0
 

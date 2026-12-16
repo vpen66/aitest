@@ -173,16 +173,40 @@ async def cmd_mcp(args):
 
     workspace = None
     try:
-        if args.blackbox_root:
+        if args.blackbox_root and args.mode=='standard':
+            raise ValueError('--blackbox-root 与 --mode standard 不能一起使用')
+        # 保留显式指定旧接管目标、脚本策略和托管站点的启动方式。
+        legacy = args.endpoint or args.match or args.auto_start_url or args.policy or args.allow_js
+        if not args.blackbox_root and (args.mode=='blackbox' or (not args.mode and not legacy)):
             from .blackbox import Workspace
-            from .web_semantics import http_origin
+            if args.headless:
+                raise ValueError('动态工作区请在 browser_open 中指定 headless=true')
+            if args.allow_js or args.policy=='debug' or args.endpoint or args.match or args.auto_start_url:
+                raise ValueError('动态黑盒使用 browser_open 选站，不能指定外部接管目标或调试脚本')
+            args.endpoint = os.getenv('AITEST_ENDPOINT') or None  # 仅显式普通测试接管时使用
+            await serve(lambda: _open(args), workspace=Workspace.default(), site=args.site,
+                        switchable=args.mode is None)
+            return 0
+        args.endpoint = args.endpoint or os.getenv('AITEST_ENDPOINT') or None
+        args.policy = args.policy or os.getenv('AITEST_MCP_POLICY') or 'standard'
+        args.auto_start_url = args.auto_start_url or os.getenv('AITEST_AUTO_START_URL')
+        if args.blackbox_root:
+            from .blackbox import Workspace, target_origin
             workspace = Workspace(args.blackbox_root)
             if args.allow_js or args.policy == 'debug':
                 raise ValueError('黑盒会话禁止调试脚本')
-            if not args.auto_start_url or http_origin(args.auto_start_url) != workspace.origin:
-                raise ValueError('黑盒工作区需要与授权来源一致的 --auto-start-url')
+            if workspace.dynamic:
+                if args.auto_start_url or args.endpoint or args.match or args.headless:
+                    raise ValueError('动态工作区由 browser_open 选站，不能同时指定启动地址、端点或标签页')
+                await serve(None, workspace=workspace)
+                return 0
+            from .acceptance import Acceptance
+            workspace.acceptance = Acceptance(workspace)
+            args.auto_start_url = args.auto_start_url or workspace.url
+            if target_origin(args.auto_start_url) != workspace.origin:
+                raise ValueError('启动地址必须与工作区授权来源一致')
         policy = Policy('strict' if workspace else args.policy, args.allow_js)
-    except (OSError, KeyError, ValueError) as exc:
+    except (OSError, KeyError, ValueError, TypeError) as exc:
         print(exc, file=sys.stderr)
         return 2
 
@@ -192,7 +216,8 @@ async def cmd_mcp(args):
             print('自动启动使用独立浏览器，不能同时指定 endpoint 或 match', file=sys.stderr)
             return 2
         try:
-            managed = ManagedChrome(args.auto_start_url)
+            managed = ManagedChrome(args.auto_start_url, acceptance=workspace.acceptance if workspace else None,
+                                    headless=args.headless)
         except ValueError as exc:
             print(str(exc), file=sys.stderr)
             return 2
@@ -201,6 +226,9 @@ async def cmd_mcp(args):
         finally:
             await managed.close()
         return 0
+    if args.headless:
+        print('接管已有浏览器不能改变显示模式',file=sys.stderr)
+        return 2
     await serve(lambda: _open(args), policy=policy, site=args.site)
 
 

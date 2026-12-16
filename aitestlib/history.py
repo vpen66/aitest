@@ -112,6 +112,7 @@ def regression_check(folder, site, feature, case_ids=(), reports=()):
     issues = _unresolved(runs)
     manual = _manual(root, reports, warnings)
     return {'runs':len(runs), 'unresolved':list(issues.values()), 'missing':[k for k in issues if k not in case_ids],
+            'manual_missing':sorted({m['ref'] for m in manual.values()} - set(case_ids)),
             'manual_review':list(manual.values()), 'unreadable':warnings}
 
 
@@ -156,12 +157,14 @@ def _manual(root, reports, warnings):
             warnings.append(str(file.relative_to(root)))
             continue
         for line in lines:
-            heading = re.match(r'^#{2,6}\s+((?:D|FT-)\d+)\s+(.+)', line)
-            cells = [s.strip() for s in line.strip('|').split('|')]
+            heading = re.match(r'^#{2,6}\s+((?:D|FT-|BUG-)\d+)\s+(.+)', line)
+            cells = [s.strip().strip('*`') for s in line.strip().strip('|').split('|')]
+            label = re.fullmatch(r'((?:D|FT-|BUG-)\d+)(?:\s+(.+))?', cells[0])
             if heading:
                 key, title = heading.groups()
-            elif len(cells) >= 3 and re.fullmatch(r'(?:D|FT-)\d+', cells[0]):
-                key, title = cells[0], cells[2]
+            elif label and len(cells) >= 2:
+                key, title = label.groups()
+                title = title or cells[min(2,len(cells)-1)]
             else:
                 continue
             source = str(file.relative_to(root))
@@ -189,7 +192,7 @@ def startup_review(origin, site=None, project='.'):
         if isinstance(feature, str) and feature:
             groups.setdefault(feature, []).append(report)
     # 手写报告只有在显式绑定的站点目录或报告头声明了当前来源时才可引入。
-    for file in sorted(folder.glob('*/report.md'), reverse=True)[:20]:
+    for file in sorted(folder.glob('*/*.md'), reverse=True)[:20]:
         if folder.resolve() not in file.resolve().parents:
             continue
         try:

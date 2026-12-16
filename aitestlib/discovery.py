@@ -32,7 +32,7 @@ def active_port(profile: str | Path) -> int | None:
         return None
 
 
-def chromium_ports() -> list[int]:
+def chromium_ports(*, headed_profile=None, headless_profile=None) -> list[int]:
     """macOS/Linux 上只枚举 Chromium 主进程声明的端口，不扫描监听端口。"""
     if os.name != "posix":
         return []
@@ -41,15 +41,22 @@ def chromium_ports() -> list[int]:
                                 encoding="utf-8", errors="replace", timeout=1, check=True)
     except (OSError, subprocess.SubprocessError):
         return []
+    selected = headless_profile if headless_profile is not None else headed_profile
     ports = []
     for line in result.stdout.splitlines():
         line = line.strip()
         exe = line.split(" --", 1)[0]
         if not _CHROMIUM.search(exe) or re.search(r"\s--type(?:=|\s)", line):
             continue
+        profile = _PROFILE_ARG.search(line)
+        if selected is not None:
+            if not profile or bool(re.search(r'\s--headless(?:=|\s|$)', line)) != (headless_profile is not None):
+                continue
+            if Path(profile[1].strip().strip("\"'")).resolve() != Path(selected).resolve():
+                continue
         if match := _DEBUG_PORT.search(line):
             port = int(match[1])
-            if port == 0 and (profile := _PROFILE_ARG.search(line)):
+            if port == 0 and profile:
                 path = os.path.expanduser(profile[1].strip().strip("\"'"))
                 if os.path.isabs(path):
                     port = active_port(path) or 0

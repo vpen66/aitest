@@ -6,12 +6,12 @@ import time
 from .actions import execute_action
 from .contracts import candidates
 from .query_ui import query_options, query_ui
-from .observations import _condition_keys, _choice_expected, observe
+from .observations import _condition_keys, _choice_expected, checkbox_specs, observe, validate_tree
 from .navigation import _KEY_CODES
 
 
 ACTIONS = {'click', 'hover', 'fill', 'select', 'press', 'esc', 'submit', 'cancel', 'switch', 'radio', 'paginate',
-           'query_ui', 'check', 'goto'}
+           'query_ui', 'check', 'goto', 'checkbox', 'open_dialog', 'expect_rejection','tree_check','drag'}
 ROLES = ('button', 'link', 'tab', 'menuitem', 'option', 'combobox', 'textbox', 'checkbox', 'radio', 'row', 'switch')
 
 
@@ -52,6 +52,21 @@ def prepare(actions, allow_writes):
         raise ValueError('需要 1–50 个动作，allow_writes 必须是布尔值')
     steps = []
     for i, item in enumerate(actions, 1):
+        if isinstance(item,dict):
+            item = item.copy()
+            for key in ('wait_for','check','expect'):
+                if not isinstance(item.get(key),dict):
+                    continue
+                condition = item[key].copy()
+                if 'layer_open' in condition:
+                    if type(condition['layer_open']) is not bool or 'layer' in condition:
+                        raise ValueError('layer_open 需要布尔值，不能与 layer 同传')
+                    condition['layer'] = condition.pop('layer_open')
+                if 'layer' in condition and condition['layer'] is None:
+                    raise ValueError('layer 请传 true、false 或弹层标题，未执行动作')
+                item[key] = condition
+            if isinstance(item.get('goto'),str) and item['goto'].startswith('#/') and 'wait_for' not in item:
+                item['wait_for'] = {'route':item['goto']}
         if isinstance(item, dict) and 'wait_for' in item and item.keys() <= {'wait_for', 'timeout'}:
             if steps and steps[-1][0] not in ('check', 'query_ui') and 'wait_for' not in steps[-1][2]:
                 name, arg, previous, timeout = steps.pop()
@@ -64,6 +79,35 @@ def prepare(actions, allow_writes):
             raise ValueError(f'第 {i} 步需要一个受支持的动作，可附 wait_for、expect 和 timeout')
         name = next(iter(item.keys() & ACTIONS))
         arg = item[name]
+        if name=='tree_check':
+            validate_tree(arg,action=True)
+        if name=='drag':
+            if not isinstance(arg,dict) or set(arg)!={'from','to'} or not (item.get('wait_for') or item.get('expect')):
+                raise ValueError('drag 需要 from、to 和结果条件，如 wait_for.table.order')
+            arg = [locator(v if isinstance(v,dict) else {'text':v}) for v in (arg['from'],arg['to'])]
+        if name in ('open_dialog', 'expect_rejection'):
+            if not isinstance(arg, dict) or 'wait_for' in item:
+                raise ValueError(f'{name} 需要对象，等待条件由动作生成')
+            if name == 'open_dialog':
+                if arg.keys() - {'action','row','title','role','scope','context','selector'} or not isinstance(arg.get('title'),str) or not arg['title'].strip():
+                    raise ValueError('open_dialog 需要 action 和 title，可附 row、role、scope、context')
+                target = {k:v for k,v in arg.items() if k not in ('title','action')}
+                target['text'] = arg.get('action')
+                condition = {'layer':arg['title']}
+            else:
+                if not allow_writes or arg.keys() - {'action','response','error','unchanged'}:
+                    raise ValueError('expect_rejection 需要 allow_writes 和具体的 action、response、error、unchanged')
+                spec = arg.get('response')
+                if not isinstance(spec,dict) or not spec.get('path_exact') or type(spec.get('status')) is not int or not 400 <= spec['status'] < 500:
+                    raise ValueError('拒绝路径需要 response.method、path_exact、4xx status')
+                if not isinstance(arg.get('unchanged'),dict) or not arg['unchanged']:
+                    raise ValueError('unchanged 需要可在操作前后核对的条件，如 {"rows":1}')
+                if _condition_keys(arg['unchanged']) - {'rows','layer_rows','table','field','checkbox','switch','radio','text'}:
+                    raise ValueError('unchanged 仅支持可观察的页面业务条件')
+                condition = {'response':spec,'error':arg.get('error')}
+                target = arg.get('action')
+            item = {**item, 'wait_for':condition}
+            name, arg = 'click', target
         if name == 'goto' and (not isinstance(arg, str) or not arg.strip() or not arg.startswith('#/')
                                or not isinstance(item.get('wait_for'), dict) or not item['wait_for'].get('route')):
             raise ValueError('短计划 goto 仅支持站内哈希路由，示例 {"goto":"#/orders","wait_for":{"route":"#/orders"}}。其他导航使用 act 的 text')
@@ -113,7 +157,11 @@ def prepare(actions, allow_writes):
             if (len(responses) != 1 or not responses[0].get('method', '').strip()
                     or not any(error_texts(item.get(k, {})) for k in ('wait_for', 'expect'))):
                 raise ValueError('预期 4xx 需要唯一请求和页面提示，例如 {"wait_for":{"response":{"method":"PUT","path_exact":"/validate","status":400},"error":"金额无效"}}')
-        if name in ('fill', 'select'):
+        if name == 'checkbox':
+            cells = checkbox_specs(arg)
+            for index, cell in enumerate(cells, 1):
+                steps.append((name, cell, item if index == len(cells) else {}, timeout))
+        elif name in ('fill', 'select'):
             # 按输入顺序逐字段执行，每个字段都受异常保护，组尾才检查整组条件。
             for index, (label, value) in enumerate(arg.items(), 1):
                 steps.append((name, {label: value}, item if index == len(arg) else {}, timeout))
@@ -134,8 +182,16 @@ def expected_rejection(eng, event, expected, mark):
             and hits[0].get('status') == status and not hits[0].get('network_error') and not event.get('transport_error'))
 
 
+def new_errors(event, previous):
+    """状态快照中重复的旧文案不代表新校验。独立事件仍需核查。"""
+    if event['kind'] == 'validation_error':
+        return [event.get('text','')]
+    return [s for s in event.get('changes',{}).get('errors',[]) if s not in previous]
+
+
 def interrupted(eng, start, before, expected, allow_writes, mark):
     live = eng.live
+    previous = before.get('errors', [])
     if start < live.seq - len(live.history):
         return 'overflow'
     for event in live.after(start):
@@ -149,14 +205,21 @@ def interrupted(eng, start, before, expected, allow_writes, mark):
         if kind == 'navigation' or kind == 'route' and not expected.keys() & {'route', 'route_not'}:
             return 'unexpected_navigation'
         delta = event.get('changes', {})
-        errors = [event.get('text', '')] if kind == 'validation_error' else delta.get('errors', [])
+        errors = new_errors(event, previous)
+        previous = delta.get('errors', previous)
+        if expected.get('_correcting'):
+            errors = [text for text in errors if text not in before.get('errors', [])]
         if any(not any(want in text for want in expected.get('error', [])) for text in errors):
             return 'validation_error'
         if 'origin' in delta and delta['origin'] != before.get('origin'):
             return 'unexpected_navigation'
         if 'route' in delta and not expected.keys() & {'route', 'route_not'}:
             return 'unexpected_navigation'
-        if delta.get('layer_open') or delta.get('layer'):
+        if delta.get('layer_open') or delta.get('layer') or delta.get('layer_stack'):
+            stack = before.get('layer_stack', [])
+            if (expected.get('_closing') and len(stack)>1 and 'layer' not in expected
+                    and delta.get('layer_stack') == stack[:-1]):
+                continue
             want = expected.get('layer', False)
             title = delta.get('layer', live.state.get('layer', ''))
             if want is False or (isinstance(want, str) and title and want not in title):
@@ -172,23 +235,42 @@ async def execute_until(eng, actions, allow_writes=False):
     completed = 0
     action_seconds = 0.0
     observations = []
+    checks = []
     started = time.monotonic()
 
     def result(reason=None, detail=None):
         changes = live.after(initial)
+        writes = eng.writes_since(mark)
         elapsed = time.monotonic() - started
         return {'status': 'paused' if reason else 'completed', 'completed': completed, 'planned': len(steps),
-                'reason': reason, 'detail': detail, 'observations': observations,
+                'reason': reason, 'detail': detail, 'observations': observations, 'checks':checks,
                 'ms': round(elapsed * 1000), 'action_ms': round(action_seconds * 1000),
                 'check_ms': round((elapsed - action_seconds) * 1000),
                 'since': cursor, 'cursor': live.cursor, 'state': live.state, 'events': changes[-16:],
-                'truncated': live.seq - initial > 16, 'writes': len(eng.writes_since(mark))}
+                'truncated': live.seq - initial > 16, 'writes': sum(not w.get('blocked') for w in writes),
+                'blocked_writes':0}
 
     for name, arg, item, timeout in steps:
-        if before.get('errors') and name not in ('fill', 'select', 'radio', 'switch', 'cancel', 'esc', 'query_ui', 'check'):
-            return result('validation_error')
+        correcting = name in ('fill','select','checkbox','radio','switch','tree_check')
+        if before.get('errors') and not correcting and name not in ('cancel','esc','query_ui','check') and not (name=='press' and arg=='Escape'):
+            # 上一步纠错后，给正在退出的提示一个有限的消失窗口。未消失时不点击。
+            wait_start, wait_mark = live.seq, eng.mark()
+            deadline = time.monotonic() + min(.35, timeout)
+            while live.state.get('errors') and time.monotonic() < deadline:
+                try:
+                    await asyncio.wait_for(live.changed.wait(), deadline-time.monotonic())
+                except asyncio.TimeoutError:
+                    break
+                reason = interrupted(eng,wait_start,before,{},False,wait_mark)
+                if reason:
+                    return result(reason)
+            if live.state.get('errors'):
+                return result('validation_error', {'source':'existing','errors':live.state['errors']})
+            before = live.state
         expected = {**item.get('expect', {}), **item.get('wait_for', {})}
         expected['error'] = error_texts(item.get('wait_for', {})) + error_texts(item.get('expect', {}))
+        expected['_correcting'] = correcting
+        expected['_closing'] = name in ('cancel','esc') or (name=='press' and arg=='Escape')
         step_mark = eng.mark()
         start = live.seq
         try:
@@ -198,17 +280,42 @@ async def execute_until(eng, actions, allow_writes=False):
                 reason = interrupted(eng, start, before, {}, allow_writes, step_mark)
                 if reason:
                     return result(reason)
+            if 'expect_rejection' in item:
+                unchanged = item['expect_rejection']['unchanged']
+                _, fails = await observe(eng, unchanged, step_mark)
+                if fails:
+                    return result('baseline_mismatch', fails)
             action_start = time.monotonic()
             try:
                 if name == 'query_ui':
                     observations.append({'step': completed + 1, 'ui': await query_ui(eng, **arg)})
+                elif name=='tree_check':
+                    tree = await eng.tree_check(**arg)
+                    observations.append({'step':completed+1,'tree':tree})
+                    if tree['count']!=1 or tree['checked']!=arg['checked']:
+                        return result('tree_mismatch',tree)
+                elif name=='drag':
+                    await eng.drag(*arg)
                 elif name != 'check':
                     await execute_action(eng, name, arg, conditioned=True)
             finally:
                 action_seconds += time.monotonic() - action_start
             reason, detail = await check_step(eng, item, timeout, step_mark, start, before, expected, allow_writes)
+            assertion = item.get('expect') or item.get('check')
+            if name=='drag' and not assertion:
+                assertion = item.get('wait_for')
+            if assertion:
+                checks.append({'step':completed+1,'conditions':sorted(assertion),'ok':not reason})
             if reason:
                 return result(reason, detail)
+            if 'expect_rejection' in item:
+                _, fails = await observe(eng, unchanged, step_mark)
+                if fails:
+                    return result('state_changed', fails)
+                checks.append({'step':completed+1,'conditions':['expect_rejection'],'ok':True})
+                observations.append({'step':completed+1, 'rejection':expected['response']['status'], 'ui_unchanged':True})
+            if 'open_dialog' in item:
+                observations.append({'step':completed+1, 'dialog':live.state.get('layer'), 'fields':live.state.get('fields',[])})
             before = live.state
             completed += 1
         except Exception as exc:
@@ -225,10 +332,10 @@ async def check_step(eng, item, timeout, mark, start, before, expected, allow_wr
         # 仅在本步捕获的提示可以证明瞬时校验，不能把上一步残留的报错当成成功。
         while wanted:
             seen = []
+            previous = before.get('errors', [])
             for event in eng.live.after(start):
-                if event['kind'] == 'validation_error':
-                    seen.append(event.get('text', ''))
-                seen.extend(event.get('changes', {}).get('errors', []))
+                seen.extend(new_errors(event, previous))
+                previous = event.get('changes',{}).get('errors',previous)
             missing = [s for s in wanted if not any(s in text for text in seen)]
             if not missing:
                 break

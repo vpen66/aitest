@@ -139,6 +139,8 @@ class QualitySession:
             'js': {'batches': self.js_batches, 'commands': self.js_commands,
                    'batch_pct': round(100 * self.js_batches / batches, 2) if batches else 0},
             'plans': {'count': plans, 'lengths': dict(self.lengths), 'steps': steps,
+                      'single_step_pct': round(100*self.lengths[1]/plans,2) if plans else 0,
+                      'completed_pct': round(100*self.completed_plans/plans,2) if plans else 0,
                       'average_length': round(steps / plans, 2) if plans else 0,
                       'completed': self.completed_plans, 'completed_steps': self.completed_steps,
                       'pause_reasons': dict(self.pauses)},

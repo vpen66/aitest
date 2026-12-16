@@ -31,10 +31,21 @@ async def manage(server, name, args):
         raise ValueError('页面操作进行中，不能切换接管目标')
     async with server.page_lock:
         old = server.engine
+        if name == 'browser_reconnect':
+            from .unattended import ManagedChrome
+            managed = getattr(server.open_browser,'__self__',None)
+            if isinstance(managed, ManagedChrome) and await managed.restart_if_exited():
+                if old:
+                    await old.close()
+                server.engine = server.live_cursor = server.quality.snapshots.last = None
+                server.retry_after = 0.0
+                new = await asyncio.wait_for(server.eng(),30)
+                server.quality.recoveries += 1
+                return {**info(new),'session_reset':True,'next':'重新核对账号和数据，未重放原操作'}
         if old is None:
             if name == 'browser_attach':
                 raise ValueError('请先用 browser_targets 确认目标')
-            old = await asyncio.wait_for(server.eng(), 10)
+            old = await asyncio.wait_for(server.eng(), 30 if server.workspace else 10)
             if name == 'browser_reconnect':
                 return info(old)
         origin = server.workspace.origin if server.workspace else http_origin(old.target.get('url',''))
@@ -50,6 +61,7 @@ async def manage(server, name, args):
             return info(old)
         new = await _connect(old.endpoint, page)
         try:
+            new.acceptance = server.acceptance
             if await new.ev('location.origin') != origin:
                 raise ValueError('目标站点已改变，接管已取消')
             await new.live_sync()

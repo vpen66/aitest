@@ -42,8 +42,8 @@ def run():
         Path(folder, 'index.html').write_text(HTML, encoding='utf-8')
         Thread(target=web.serve_forever, daemon=True).start()
         origin = f'http://127.0.0.1:{web.server_port}'
-        env = {**os.environ, 'AITEST_HOME':folder, 'TMPDIR':folder, 'AITEST_ENDPOINT':''}
-        p = subprocess.Popen([cli, 'mcp-serve', '--auto-start-url', origin], env=env, text=True, cwd=folder,
+        env = {**os.environ, 'AITEST_HOME':folder,'AITEST_HEADLESS_PROFILE':'', 'TMPDIR':folder, 'AITEST_ENDPOINT':''}
+        p = subprocess.Popen([cli, 'mcp-serve', '--auto-start-url', origin, '--headless'], env=env, text=True, cwd=folder,
                              stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         seq = 0
 
@@ -92,9 +92,9 @@ def run():
             p.stdin.close()
             p.wait(timeout=10)
             web.shutdown()
-        assert p.returncode==0 and not list(Path(folder).glob('aitest-headless-*'))
+        assert p.returncode==0 and Path(folder,'chrome-profile-headless').is_dir()
         assert not Path(folder,'session.json').exists()
-        print('isolated browser cleaned up')
+        print('headless browser closed, profile retained')
 
 
 if __name__=='__main__':

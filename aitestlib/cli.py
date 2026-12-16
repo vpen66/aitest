@@ -320,6 +320,9 @@ def _lift_global_flags(argv: list[str]) -> list[str]:
 def main():
     _use_utf8_io()
     args = build_parser().parse_args(_lift_global_flags(sys.argv[1:]))
+    # MCP 必须先按显式启动参数选模式，不能让继承的环境变量关闭默认黑盒。
+    if args.cmd != 'mcp-serve' and args.endpoint is None:
+        args.endpoint = os.environ.get('AITEST_ENDPOINT') or None
     try:
         rc = asyncio.run(args.func(args))
     except CDPError as error:

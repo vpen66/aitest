@@ -2,7 +2,7 @@
 
 **aitest 是面向 AI Agent 的事件驱动浏览器测试工具**，提供 Python CLI、MCP 服务和 Agent Skill。
 
-通过 Chrome DevTools Protocol（CDP）接管已登录的浏览器，或启动独立的无头 Chrome。用页面上的字段名和按钮文字安排操作，aitest 在本地连续执行，监听弹窗、校验提示、路由和请求变化。常规交互默认不截图，遇到意外状态会暂停并返回现场。
+通过 Chrome DevTools Protocol（CDP）接管已登录的浏览器，或启动可见或无头的 Chrome。用页面上的字段名和按钮文字安排操作，aitest 在本地连续执行，监听弹窗、校验提示、路由和请求变化。常规交互默认不截图，遇到意外状态会暂停并返回现场。
 
 [安装](#从-github-安装) · [实时感知](#实时感知与短计划) · [无人值守](#无人值守浏览器与回归检查) · [MCP 配置](#接入-mcp) · [测试计划](references/planning.md) · [反馈问题](https://github.com/vpen66/aitest/issues)
 
@@ -60,7 +60,7 @@ aitest dump --match example.com
 
 1. 在客户端添加本地 stdio MCP 服务，命令使用 `aitest` 的绝对路径，参数为 `mcp-serve`。macOS/Linux 使用 `command -v aitest` 查看路径，Windows 使用 `where.exe aitest`。
 2. 源码版按 [Agent Skill 安装说明](#作为-agent-skill-使用) 链接同一份 `SKILL.md` 和 `references/`。v0.2.0 用户可下载[对应的 Skill 压缩包](https://github.com/vpen66/aitest/releases/download/v0.2.0/aitest-skill-v0.2.0.zip)。首次安装前 `doctor` 显示 `skill_status: missing` 属于正常情况。
-3. 重新加载客户端，尝试让 AI 只读分析当前页面并列出候选测试点。只使用 CLI 时可以跳过客户端配置。
+3. 重新加载客户端，直接告诉 AI 测试地址和测试范围。默认使用黑盒，首次运行自动准备工作区。只使用 CLI 时可以跳过客户端配置。
 
 下文 `examples/` 下的命令在[源码仓库](https://github.com/vpen66/aitest)根目录执行。
 
@@ -93,11 +93,12 @@ aitest trend --reports .aitest/reports
 ```bash
 python3 -m unittest discover -s tests -q
 python3 tests/benchmark/blackbox.py
+python3 tests/benchmark/acceptance.py
 python3 tests/benchmark/unattended.py
 python3 tests/benchmark/run.py
 ```
 
-安装 DSH 后可运行 `python3 tests/benchmark/dsh_blackbox.py`。该测试使用临时 DSH 配置、本机模拟模型端点和真实无头 Chrome，检查工具清单、文档读取、页面操作及报告写入。可用 `DSH_BIN` 指定 CLI 绝对路径，不调用外部模型。
+安装 DSH 后可运行 `python3 tests/benchmark/dsh_blackbox.py`。该测试使用临时 DSH 配置、本机模拟模型端点和真实 Chrome，检查工具清单、文档读取、页面操作及报告写入。可用 `DSH_BIN` 指定 CLI 绝对路径，不调用外部模型。
 
 基准使用临时本地 HTTP 订单页、内存记录和隔离的无头 Chrome。运行正常和预置缺陷两组用例，检查失败动作和诊断、写入后清理、真实 stdio MCP、短引用、两套浏览器身份和错误身份拦截。计时对照使用同一版引擎分别指定旧的 1.2 秒等待和默认自适应等待。基准报告保存在 `.aitest/reports/benchmark/`。结果反映给定测试用例的检测能力，未衡量大模型自主发现缺陷的比例。
 
@@ -213,7 +214,7 @@ aitest env --offline                                      # 只读本地元数�
 | `aitest api <METHOD> <path> [--body JSON]` | 指定或按精确路径解析来源后调用接口 |
 | `aitest shot [路径] [--selector CSS]` | 截图（可只截某个元素） |
 | `aitest clean [--older-than 天数 \| --run-id 编号] [--apply]` | 预览或清理项目的截图和临时文件 |
-| `aitest mcp-serve [--auto-start-url <URL>]` | 启动 stdio MCP 服务，可按需创建独立无头浏览器 |
+| `aitest mcp-serve [--auto-start-url <URL>]` | 启动 stdio MCP 服务，默认显示 Chrome 窗口 |
 
 `--endpoint`（省略时自动发现）和 `--match`（按 url/title 子串选标签页）
 是全局参数，写在子命令前后都行。
@@ -348,10 +349,10 @@ aitest run --suite .aitest/generated/purchase --workers .aitest/workers.yaml \
 
 ```bash
 ./aitest chrome --headless --port 0 --url https://example.com
-./aitest mcp-serve --auto-start-url https://example.com
+./aitest mcp-serve --auto-start-url https://example.com --headless
 ```
 
-第一条使用 CLI 配置的 profile，关闭浏览器后可复用登录态。第二条在首次浏览器操作时创建独立临时 profile，核对目标站点，就绪后接管。MCP 正常退出时会关闭自建进程并清理临时目录。也可以在 MCP 客户端配置 `AITEST_AUTO_START_URL`。自动启动与 `--endpoint`、`AITEST_ENDPOINT`、`--match` 互斥。使用授权 HTTP(S) 测试地址，新会话需要自行完成登录。无头模式减少窗口和后台节流依赖，无法保证系统休眠时继续执行。`render_blocked` 提示检查动画和遮挡。
+第一条使用 CLI 配置的 profile，关闭浏览器后可复用登录态。两条命令默认使用同一个无头目录 `~/.aitest/chrome-profile-headless`。MCP 正常退出后仍保留 Profile。也可以在 MCP 客户端配置 `AITEST_AUTO_START_URL`。自动启动与 `--endpoint`、`AITEST_ENDPOINT`、`--match` 互斥。使用授权 HTTP(S) 测试地址，首次登录或登录过期时需要重新验证身份。无头模式减少窗口和后台节流依赖，无法保证系统休眠时继续执行。`render_blocked` 提示检查动画和遮挡。
 
 ### 一次验证多个字段边界
 
@@ -836,10 +837,11 @@ aitest clean --run-id 20261119-102543-purchase-orders-readonly --apply
 | 变量 | 作用 |
 |---|---|
 | `AITEST_HOME` | 会话缓存目录，默认 `~/.aitest`（Windows：`%USERPROFILE%\.aitest`）；只读 HOME/沙箱下设为可写目录 |
-| `AITEST_PROFILE` | Chrome profile 目录，默认 `<AITEST_HOME>/chrome-profile`；指向 `~/.aitest/chrome-profile` 可让所有项目共用登录态 |
+| `AITEST_PROFILE` | 有头 Chrome 的持久目录，默认 `<AITEST_HOME>/chrome-profile` |
+| `AITEST_HEADLESS_PROFILE` | 无头 Chrome 的持久目录，默认 `<AITEST_HOME>/chrome-profile-headless`。所有站点共用 |
 | `AITEST_ENDPOINT` | 固定 CDP 端点，命令行 `--endpoint` 优先 |
-| `AITEST_MCP_POLICY` | MCP 执行策略，默认 `standard`，也可选 `strict` 或 `debug` |
-| `AITEST_AUTO_START_URL` | MCP 首次接管时启动独立无头浏览器，与 `AITEST_ENDPOINT` 互斥 |
+| `AITEST_MCP_POLICY` | 兼容启动方式的执行策略，可选 `standard`、`strict` 或 `debug`。单独设置环境变量不会切换默认黑盒 |
+| `AITEST_AUTO_START_URL` | 兼容启动模式的浏览器地址，与 `AITEST_ENDPOINT` 互斥 |
 | `AITEST_SITE` | 产物站点名，等价于 `--site`；未设置时看 `.aitest/aitest.json` 和页面 origin |
 | `AITEST_BROWSER` | 浏览器可执行文件路径，`aitest chrome` 会用它，跳过自动查找 |
 | `AITEST_FULL` | 设为非空关闭长输出截断（CI/本地调试用） |
@@ -915,15 +917,33 @@ agent：aitest attach → dump → explore/probe/contract → 生成场景 → r
 
 ## DSH 独立黑盒工作区
 
-黑盒模式由用户指定。普通 DSH 桌面会话中，`aitest` 的服务策略无法限制客户端的 Shell 和文件工具。专用模式使用独立目录、DSH headless 配置和 MCP 工具白名单，保留桌面配置。
+`aitest mcp-serve` 默认按黑盒执行，无需指定工作区。下面的专用启动方式用于锁定黑盒或限制 DSH 的其他工具。普通 DSH 桌面会话中，`aitest` 的服务策略无法限制客户端的 Shell 和文件工具。专用模式使用独立目录、DSH headless 配置和 MCP 工具白名单，保留桌面配置。
 
-在项目外创建空目录，示例网址请替换为获准测试的站点。启动地址会写入配置文件，请勿包含密钥和登录令牌。
+如需独立工作区，首次创建后，在每次任务中直接写明获准测试的地址。更换地址无需改 MCP 配置或重启 DSH。请勿在地址中包含凭据或登录令牌。
 
 ```bash
-aitest blackbox-init "$HOME/aitest-acceptance" --url https://example.com
+aitest blackbox-init "$HOME/aitest-acceptance"
+aitest blackbox-run "$HOME/aitest-acceptance" --check
+aitest blackbox-run "$HOME/aitest-acceptance" --task '复测 https://example.com/#/orders 并报告未测项'
+```
+
+DSH Desktop 使用 `args: ["mcp-serve"]` 即可。若要指定自己的材料目录并锁定黑盒，再加 `--blackbox-root /绝对路径/aitest-acceptance`。在聊天中说“帮我黑盒测试 https://example.com/#/orders”。DSH 使用 `browser_open {"url":"https://example.com/#/orders"}` 打开页面，返回首屏状态、实际来源、`write_guard`、`run_id` 和匹配的 `case_ids`。
+
+- 尚未选站时 `browser_status` 返回 `next=browser_open`，浏览器还未启动。只接受任务中用户指定的 HTTP(S) 地址。MCP 本身无法验证地址是否来自用户，请只对可信客户端启用动态模式。
+- 同一显示模式下复用 Chrome。协议、主机或端口变化时切换测试标签页，保存原站报告，为新站重新加载验收计划。浏览器正常跟随重定向，若最终来源改变，自动操作会暂停以便核对站点。切回原站不会重置同一 MCP 进程中已执行的用例。
+- 黑盒验收计划按来源隔离，浏览器 Profile 按显示模式共享。需求、历史材料和报告目录仍属于整个工作区。需要隔离材料的项目请分开工作区。
+- 只测一个站点时，可在 `blackbox-init` 传 `--url https://example.com` 固定来源。已有固定工作区保留原限制，不开放 `browser_open`。
+
+`blackbox-run` 使用独立的 DSH headless 配置目录，默认 `~/.dsh-aitest-acceptance`，可用 `--dsh-home` 指定。使用前在该目录配置授权模型。可用 `DSH_BIN` 指定可执行文件。每次按工作区元数据生成临时补丁，检查 `--dump-config` 中的已知外部工具和 MCP 配置。`--check` 仅校验配置和已有计划，不调用模型或浏览器。旧工作区缺少 `url` 时从站点根地址启动。普通桌面会话保持原配置。
+
+`quality_report`、`browser_status` 和接管后的 `live_state` 返回 `blackbox`、`policy` 和 `write_guard`。`write_guard=off` 表示页面请求正常发送。托管 Chrome 已退出时，显式调用 `browser_reconnect` 会重新接管相应的持久目录，返回 `session_reset=true`，重新核对登录态和数据后再继续。不会重放动作。
+
+如需直接使用 DSH，也可手动指定启动补丁。
+
+```bash
 cd "$HOME/aitest-acceptance"
 export DSH_HOME="$HOME/.dsh-aitest-acceptance"
-dsh --profile headless --patch "$PWD/dsh-blackbox.yml" --permission-mode read-only '按 AGENTS.md 进行黑盒测试，先确认范围，再核对需求并生成报告。'
+dsh --profile headless --patch "$PWD/dsh-blackbox.yml" --permission-mode read-only '按 AGENTS.md 黑盒测试 https://example.com，核对需求并生成报告。'
 ```
 
 使用独立的 DSH 配置目录和已授权模型配置。不要为这个 profile 追加通用文件、命令、其他 MCP 或代理工具。`--dump-config` 可检查合并结果。DSH 版本或插件变化后重新检查实际工具清单。该方案限制客户端工具和 MCP 调用路径，不能代替操作系统隔离或站点权限控制。
@@ -931,7 +951,7 @@ dsh --profile headless --patch "$PWD/dsh-blackbox.yml" --permission-mode read-on
 macOS 若未将 `dsh` 加入 PATH，可将上面命令中的 `dsh` 换成 `"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh"`。普通桌面会话不会自动套用此配置。
 
 - 把授权材料放进 `requirements`、`contracts`、`knowledge`、`scenarios` 或 `regression`。`blackbox_files` 支持列举、分页读取直接子目录内的 Markdown、纯文本、JSON 或 YAML。在 `reports` 和 `evidence` 下只允许新建 Markdown 或 JSON，不能覆盖已有文件。
-- 黑盒模式通过 `--blackbox-root` 配合 `--auto-start-url` 启用。新建无头浏览器使用临时登录态，登录和写操作都需要授权。涉及外部跳转或无法核对身份时先停止。普通 `mcp-serve` 仍保留现有场景和调试功能。
+- `--blackbox-root` 是可选的锁定配置。动态工作区不传 `--auto-start-url`。无头浏览器会保留有效的持久登录态。锁定模式限定工具清单，页面操作仍会真实提交。涉及外部跳转或无法核对身份时先停止。普通 `mcp-serve` 仍保留现有场景和调试功能。
 - `tool_help {}` 返回当前开放工具。`tool_help {"name":"network"}` 返回参数和示例。先用 `browser_status` 查看连接，再用 `browser_reconnect` 重新接管原目标。同源目标由 `browser_targets` 列出，获准切换时给 `browser_attach` 传 `target_id`。切换后重新观察页面，不重放之前的动作。
 - `network {"path":"/api/orders","view":"schema"}` 从已捕获的响应中读取字段路径和类型。数组以第一项为例，敏感分支停止展开，最多 100 个路径和 7 层。按返回的请求 ID 和路径核对标量，缺失字段不代表业务值为 null。
 
@@ -948,18 +968,148 @@ macOS 若未将 `dsh` 加入 PATH，可将上面命令中的 `dsh` 换成 `"/App
 
 会话结束后，操作者可独立运行 `aitest audit-dsh /path/to/session.v4.jsonl.zstd`。支持未压缩 JSONL，压缩日志需要 `zstd`。审计按调用 ID 去重，输出调用序号、工具名和风险分类，不输出脚本、路径、输入值或工具结果。只根据已记录的调用参数标记线索，不能证明命令执行成功或没有发生其他访问。审计不向黑盒模型开放。
 
+### 黑盒验收与请求审计
+
+同一会话多次复测时，`aitest audit-dsh <会话文件> --turn 3` 仅统计第 3 轮，保留原始调用序号。`metrics`、`quality_report` 中的 `write_audit` 统计已接管页面可见的非 GET/HEAD/OPTIONS 请求，包含页面后台请求。`window` 是观察到该请求时的工具窗口，不能证明请求因果关系。`recent` 仅展示最近 30 条，不存请求体、URL 或响应内容。`needs_readback` 统计应核对业务结果的请求数量，回查后不会自动扣减。`test_data` 另行记录显式登记的测试数据。HTTP 2xx 不能单独证明数据已修改或已恢复。
+
+授权的历史 Markdown 可放在 `regression/`，支持 `D1`、`FT-1`、`BUG-01` 标题和表格。`acceptance.regression.missing` 列出尚未匹配预置 ID 的历史问题，这些问题会使验收结果标记为 `review`。`save_evidence {"case_id":"BUG-01"}` 将本轮 PNG 关联到对应测试点。查看小范围控件用 `live_frame {"selector":"#preview","scale":2}`，倍率 1–4，要求唯一且完整可见，超限或歧义时不回传整页。
+
+默认黑盒、锁定黑盒和普通测试都采用被动网络监听。`browser_status` 和 `quality_report` 返回 `network_policy=audit`、`write_guard=off`。`policy=strict` 限制工具能力。浏览器按站点自身规则发送请求，支持自定义接口、统一网关及跨端口部署。登录、查询、增删改和人工点击均无需配置路径清单。操作可能真实改变数据，请核对环境和账号。黑盒不缓存请求体，缓存 JSON 响应时会对识别到的敏感字段脱敏。
+
+日常测试直接用 `browser_open`、`execute_until`、`run_flow`，默认允许页面提交。显式 `allow_writes=false` 会对某些提交动作做预检，并在观察到意外请求后暂停后续步骤，无法阻止已经发出的请求。`write_audit` 按请求统计，不能推断实际新增了多少业务数据。
+
+如需可复用的验收计划，可准备 `acceptance.yaml`，对应需求放在 `requirements/` 或 `contracts/`。动态工作区还可放置 `plans/*.yaml`，按 `origin` 选取，每个来源一份。`writes`、`authorized` 和 `cleanup` 都可省略。显式 `authorized: false` 仍会禁止执行该计划。提供 `writes` 时，事后核对方法、完整 URL 和次数，缺少或多出请求会标记 `write_mismatch`。未声明 `writes` 且没有回查时，`residual: null` 表示无法仅凭请求判断是否有数据残留。已发送的请求不会自动重放。若配置了 `cleanup`，观察到测试请求后按计划执行，声明了 `writes` 时至少需要命中一项。以下为示例。
+
+```yaml
+origin: https://example.com
+cases:
+  change-title:
+    source: requirements/settings.md
+    expected: 标题更新并恢复
+    authorized: true
+    test:
+      writes: [{method: PUT, url: https://example.com/value}]
+      stages:
+        - name: 修改
+          actions:
+            - click: 保存
+              wait_for: {response: {method: PUT, path_exact: /value, status: 200}}
+              expect: {text: 新标题}
+    cleanup:
+      writes: [{method: PUT, url: https://example.com/value}]
+      stages:
+        - name: 恢复
+          actions:
+            - click: 恢复
+              wait_for: {response: {method: PUT, path_exact: /value, status: 200}}
+              expect: {text: 原标题}
+```
+
+1. `quality_report {}` 列出预置用例，`blackbox_files` 按返回的 `next` 顺序读完 `source`。读取记录证明工具返回过文本，无法证明模型理解了内容。
+2. `acceptance_run {"case_id":"change-title"}` 对同一用例在当前进程只执行一次。测试、恢复分别限时 90 秒。请求核对与页面断言分别记录，恢复结果应结合回查确认。
+3. `quality_report` 和正常退出会写入 `reports/acceptance-*.json`。覆盖率以预置用例为准，自由测试可查看 `write_audit`。`writes_dispatched` 是计划阶段观测到的请求数。完整视口留证用 `save_evidence`，观察时用 `live_frame`。
+
+### 自由探索与自主回查
+
+黑盒模式下，`run_flow`、`execute_until`、`field_validation` 可带 `case_id`，省略时自动编号。`quality_report.acceptance.exploration` 统计自由执行记录，返回最近 10 条、需复核的编号和截图引用。完整记录随 `quality_report` 或正常退出写入验收 JSON。多次执行同一编号保留各次结果。预置用例的 `coverage_pct` 单独计算，没有计划时保持 `null`。
+
+| `verification` | 依据 |
+|---|---|
+| `verified` | 已完成且显式检查通过，仅代表实际检查的条件 |
+| `observed` | 动作完成但没有显式检查，不能据此判业务通过 |
+| `paused` | 计划遇到异常或断言失败，查看 `readback.recovery` |
+| `review` | 字段校验没有全部通过或原值恢复待核对 |
+
+`readback` 自动汇总最近 10 笔请求的编号、方法、状态和完成情况。用 `network` 传唯一的 `request_id` 和 `fields` 可进一步读取已有响应。若执行前后都有唯一主表，则比较可见表格的前 50 行，返回行数及发生变化的行列位置，编号从 1 开始。位置改变也可能来自排序或筛选，请按业务键回查确认。暂停时结合 `recovery` 给出的阶段位置、候选控件和写请求，只继续尚未完成的动作。
+
+权限树用 `query_ui {"include":["tree"]}` 查看完整路径，按返回的 `path` 设置勾选。`mixed` 只用于断言。拖拽使用真实鼠标事件，`table.order` 校验唯一单元格文本所在行的相对顺序。两端须可同时定位。示例按实际界面替换目标。
+
+```json
+{"case_id":"role-order","stages":[
+  {"name":"权限联动","actions":[
+    {"tree_check":{"path":["企业端","全选"],"checked":true},
+     "expect":{"tree_check":{"path":["企业端","任务","查看"],"checked":true}}}
+  ]},
+  {"name":"拖动并确认顺序","actions":[
+    {"drag":{"from":{"selector":".handle","row":"角色甲"},"to":"角色乙"},
+     "expect":{"table":{"order":["角色乙","角色甲"]}}}
+  ]}
+]}
+```
+
+`save_evidence` 可关联动态 `case_id`，不要求预置计划。`blackbox_files` 可读回本轮在 `reports/` 下新建且未被修改的 Markdown 或 JSON。局部查看支持 `live_frame {"selector":"img","mode":"region","wait_ms":800}`，多目标时返回候选位置，再传从 0 开始的 `index`。无需通过外部工具裁剪。运行 `python3 tests/benchmark/autonomous.py` 可在本机临时页面验证上述流程。
+
+### 矩阵、拒绝路径和字段校验
+
+`run_flow` 的每一段可以用 `matrix_edit` 替代 `actions`。它打开编辑层，验证每个目标单元格当前与期望值相反，逐项设置、核对、填表、提交，等待指定响应和抽屉关闭，再重开核对并关闭。仅传需要翻转的单元格。普通模式需要 `allow_writes=true`。黑盒模式可直接执行。也可把阶段放入 `acceptance.yaml` 的 `test.stages`，在 `cleanup.stages` 声明反向修改和恢复原因。若页面不会自动关闭或需要额外服务器回查，请使用显式 `actions` 补充验证。
+
+```yaml
+- name: 修改并回查
+  matrix_edit:
+    dialog: {action: 编辑, title: 编辑设置, row: 测试企业}
+    cells: [{group: 采购, row: 交货方式, column: 必填, checked: true}]
+    fill: {修改原因: 验收临时修改}
+    save: 保存
+    response: {method: PUT, path_exact: /value, status: 200}
+    close: 关闭
+```
+
+`execute_until` 和 `run_flow` 支持 `open_dialog`、`checkbox`、`expect_rejection` 以及 `busy` 等待条件。矩阵列表按顺序逐项核对，命中歧义时暂停。表头使用 `row: 全选`，禁用项或半选状态不能冒充操作成功。
+
+```json
+{"stages":[{"name":"检查配置","actions":[
+  {"open_dialog":{"action":"编辑","title":"编辑设置"}},
+  {"check":{"busy":false}},
+  {"checkbox":[{"group":"采购","row":"全选","column":"必填","checked":true},{"group":"采购","row":"交货方式","column":"必填","checked":false}]},
+  {"query_ui":{"include":["matrix"]}}
+]}]}
+```
+
+预期重复拒绝可用 `{"expect_rejection":{"action":"保存","response":{"method":"POST","path_exact":"/settings","status":409},"error":"已有设置","unchanged":{"rows":1}}}`。执行前先核对基线，执行后核对响应、报错和同一页面条件。页面未变化不能单独证明服务端没有写入。普通短计划要求 `allow_writes=true`，黑盒会话默认允许页面提交。
+
+`field_validation.validation_trigger` 支持 `input`、`change`、`blur`、`auto` 和 `submit`。默认 `auto` 在输入后触发失焦。`submit` 仅触发浏览器原生约束检查，实际提交需使用获准的提交计划。若上次错误仍在且没有新错误事件，结果标记 `unconfirmed_error` 供复核。
+
+### DSH Desktop 补丁预览
+
+`aitest blackbox-init <空目录> --desktop-profile ~/.dsh/profiles/desktop/cordis.patch.yml` 会额外生成 `dsh-desktop.patch.yml`。补丁按插件 ID 禁用已识别的桌面操作、外部执行、通用文件工具和其他 MCP，复用已有 `mcp-aitest` 条目。该命令不会写回桌面配置。请在隔离配置中核对合并后的实际工具清单。`audit-dsh` 单独统计 `desktop_tool` 和 `desktop_input` 调用线索。
+
 ## 接入 MCP
 
 MCP 把同一套能力暴露成工具，客户端可以直接调用，不用让模型敲命令行。
-默认接管已经带调试端口运行的浏览器。也可通过 `--auto-start-url` 显式启用独立无头浏览器。
+只配置 `mcp-serve` 即可。默认启动动态黑盒，自动创建并复用 `~/.aitest/blackbox/`，设置 `AITEST_HOME` 时使用其下的 `blackbox/`。无需初始化目录或预设网址。
 
 ```bash
 aitest mcp-serve          # stdio，行分隔 JSON-RPC
 ```
 
+### 在 DSH 对话里选择浏览器窗口
+
+| 对话 | 模型调用 |
+|---|---|
+| “测试 https://example.com” | `browser_open {"url":"https://example.com"}`，首次默认有头 |
+| “用无头浏览器测试 https://example.com” | `browser_open {"url":"https://example.com","headless":true}` |
+| “切到无头模式” | `browser_open {"headless":true}` |
+| “把浏览器显示出来” | `browser_open {"headless":false}` |
+
+`browser_open` 在黑盒和普通测试中都支持 `headless`。同一浏览器会话内省略该字段时沿用当前选择。切换时重新打开最近指定的地址，不迁移未保存表单，也不重放操作。`browser_status` 返回 `headless`、`profile_kind` 和 `reused_browser`，可用于核对显示方式和登录态来源。DSH 客户端的 `headless` 配置名与浏览器显示方式相互独立。
+
+- 所有有头站点使用 `aitest chrome` 的测试目录，默认 `~/.aitest/chrome-profile`，可由 `AITEST_PROFILE` 或 `AITEST_HOME` 指定。已保存且有效的登录态可以复用。macOS/Linux 识别到同目录的可见调试浏览器时只新开测试标签页。无法确认已占用的目录时请检查冲突，不会自动关闭其他浏览器。
+- 所有无头站点共用 `~/.aitest/chrome-profile-headless`，不按站点创建目录或另启 Chrome。`AITEST_HEADLESS_PROFILE` 可单独覆盖。两种模式不互相复制登录信息。重启后可复用仍有效的持久 Cookie 和本地存储。不同域名仍遵循浏览器的存储规则，同一主机不同端口可能共享 Cookie，换站后请核对账号。
+- 显示窗口不改变网络策略。登录态过期时可从页面重新登录。普通测试直接接管已有标签页时沿用原窗口状态。
+
 ### MCP 执行策略
 
-源码版默认使用 `standard`，重启 MCP 服务后生效。可在服务启动时通过 `--policy` 或环境变量 `AITEST_MCP_POLICY` 选择模式。
+| 用户在对话中的要求 | aitest 行为 |
+|---|---|
+| “测试 https://example.com 的订单查询” | 默认黑盒。`browser_open` 打开可见窗口，可直接进行页面测试 |
+| “这次用普通测试，接管已登录的页面” | `test_mode` 创建普通测试会话，可复用现有调试浏览器。普通模式无黑盒写拦截 |
+| “切回黑盒” | 关闭对应普通会话，恢复黑盒操作，普通测试标识随即失效 |
+
+客户端在用户明确要求普通测试时调用 `test_mode {"mode":"standard"}`。模型在后续普通调用中携带返回的 `standard_session`，共用工具直接传该字段，普通专属工具用 `standard_call` 传该字段、`tool` 和 `arguments`。结束时调用 `test_mode`，传 `mode=blackbox` 和当前标识。标识仅在当前 MCP 进程内有效。省略标识的调用始终走默认黑盒，错误或已关闭的标识会被拒绝。
+
+切换意图由客户端模型识别，MCP 无法独立验证聊天原文。需强制禁止普通模式时使用 `--mode blackbox` 或 `--blackbox-root <工作区>`，这两种启动方式均不开放切换工具。`--mode standard` 固定为普通模式。为兼容已有脚本，未指定工作模式和工作区时，显式传入 `--endpoint`、`--match`、`--auto-start-url`、`--allow-js` 或 `--policy` 仍走原有接管和执行策略。仅继承环境变量不会让 `mcp-serve` 退出默认黑盒。
+
+普通模式的执行策略由 `--policy` 或 `AITEST_MCP_POLICY` 指定。对话切换的普通测试采用 `standard` 策略并禁用原始 JS。
 
 | 模式 | `batch` | 原始 JS |
 |---|---|---|
@@ -1017,9 +1167,9 @@ aitest mcp-serve          # stdio，行分隔 JSON-RPC
 | `coverage` / `metrics` | 查询最近计划覆盖、服务端调用次数、字节数和耗时 |
 | `layout` | 检查视口内的遮挡和截断风险 |
 
-接好后先调 `live_state {}` 获取当前页面状态。用 `execute_until` 进行连续交互，遇到同名按钮可用 `{"click":{"text":"查看","row":"唯一行文本"}}` 限定目标。需要进一步判断时读取事件增量。用 `metrics` 的 `calls` 查看当前服务进程中各工具的调用次数。
+默认黑盒先用 `browser_open` 传用户提供的地址，已接管后用 `live_state {}` 获取页面状态。用 `execute_until` 进行连续交互，遇到同名按钮可用 `{"click":{"text":"查看","row":"唯一行文本"}}` 限定目标。需要进一步判断时读取事件增量。用 `metrics` 的 `calls` 查看当前服务进程中各工具的调用次数。
 
-`mcp-serve` 也认 `--endpoint` / `--match` 和 `AITEST_ENDPOINT`。
+普通模式接管浏览器时可用 `--endpoint` / `--match` 和 `AITEST_ENDPOINT`。
 MCP 的 `batch` 默认有 45 秒总预算，可用 `timeout_seconds` 设为 1–150 秒。超时会返回停在哪一行和最近的输出。`wait 0.5` 表示等待 0.5 秒；单位是秒，单次上限 60 秒，超过会直接拒绝（要等更久用 YAML 的 `wait_for`）。等待页面状态优先用 `expect`，稳定流程用 YAML 的 `wait_for`。
 
 同一标签页的浏览器操作串行执行。`page_state` 等读取工具最多等待 10 秒，`network` 可以在批次执行期间查询已捕获的记录。若包含保存的批次超时或被取消，先核对请求记录和页面状态，再决定是否重跑。
@@ -1044,9 +1194,9 @@ MCP 的 `batch` 默认有 45 秒总预算，可用 `timeout_seconds` 设为 1–
 `command` 要写绝对路径：GUI 启动的 DSH 往往拿不到你 shell 里的 PATH。
 用 `which aitest`（Windows：`where aitest`）取；Windows 上是 `...\Scripts\aitest.exe`，
 YAML 里写成 `C:/Users/<你>/.../aitest.exe`（正斜杠或加引号，避免反斜杠转义）。
-保存后重启 DSH 或重载 profile。源码版可先调用 `mcp__aitest__live_state` 查看页面，再用 `mcp__aitest__metrics` 核对实际调用记录。
-若需要 DSH 自动启动独立的无头 Chrome，将 `args` 改为 `["mcp-serve", "--auto-start-url", "https://example.com"]`，并替换成已授权的测试地址。临时浏览器需要单独登录。
-要固定调试端点时，在 `config` 里加 `env: { AITEST_ENDPOINT: "http://127.0.0.1:9333" }`。
+保存后重启 DSH 或重载 profile。先用 `mcp__aitest__browser_status` 核对 `mode=blackbox`，首次打开页面后应看到 `network_policy=audit` 和 `write_guard=off`。
+若要用普通模式自动启动固定地址的无头 Chrome，将 `args` 改为 `["mcp-serve", "--auto-start-url", "https://example.com", "--headless"]`，并替换成已授权的测试地址。有头和无头首次使用时分别登录。
+普通模式要固定调试端点时，在 `config` 里加 `env: { AITEST_ENDPOINT: "http://127.0.0.1:9333" }`。
 
 `toolCallTimeoutMs` 应大于 aitest 的 `batch.timeout_seconds`。若 YAML 场景本身需要更长时间，可为客户端预留执行与清理时间，或用 CLI `aitest run` 回放。
 
@@ -1126,7 +1276,7 @@ aitestlib/executor.py     短计划、条件等待和异常暂停
 aitestlib/query_ui.py     页面语义查询和字段脱敏
 aitestlib/vision.py       关键帧、语义裁剪和重复帧过滤
 aitestlib/field_cases.py  字段边界测试与恢复
-aitestlib/unattended.py   托管无头浏览器的启动和回收
+aitestlib/unattended.py   托管浏览器的启动和回收
 aitestlib/js.py           注入页面执行的采集与动作脚本
 aitestlib/scenario.py     YAML → 步骤 → 断言 → 报告，含回滚门禁
 aitestlib/rules.py        规则和动作模板 → 可执行 YAML

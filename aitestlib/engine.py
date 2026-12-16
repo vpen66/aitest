@@ -37,6 +37,7 @@ class Engine(InputControls, SelectControls, Navigation):
         self.events = Events()
         self.live = Live()
         self.vision = Vision(self.live)
+        self.acceptance = None
         self._watch_script = None
         self._large_bodies = deque()
         self.endpoint = endpoint
@@ -319,7 +320,7 @@ class Engine(InputControls, SelectControls, Navigation):
                 "ts": round(time.time(), 3),
                 "method": req.get("method"),
                 "url": url,
-                "post": (req.get("postData") or "")[:4000],
+                "post": "" if self.acceptance else (req.get("postData") or "")[:4000],
                 "status": None,
                 "resp": None,
                 "started_at": time.monotonic(),
@@ -329,7 +330,7 @@ class Engine(InputControls, SelectControls, Navigation):
             previous = self._by_id.get(rec["id"])
             if previous and not previous["finished"]:
                 previous.update(finished=True, status=p.get("redirectResponse", {}).get("status"))
-            rec["post_truncated"] = len(req.get("postData") or "") > 4000
+            rec['post_truncated'] = bool(self.acceptance and req.get('postData')) or len(req.get('postData') or '') > 4000
             self.requests.append(rec)
             self.live.network(rec)
             self.events.notify(network=True)
@@ -369,6 +370,9 @@ class Engine(InputControls, SelectControls, Navigation):
         try:
             r = await self.conn.call("Network.getResponseBody", {"requestId": rid}, timeout=10)
             body = r.get("body") or ""
+            if self.acceptance:
+                from .network_fields import sanitized_body
+                body = sanitized_body(body) if not r.get('base64Encoded') else '<unavailable>'
             # 保留普通报告的截断边界；仅为最近 16 个较长的 JSON 维护有界内存。
             if 3000 < len(body) <= 256_000 and not r.get("base64Encoded"):
                 if len(self._large_bodies) >= 16:
@@ -402,6 +406,18 @@ class Engine(InputControls, SelectControls, Navigation):
             raise ValueError('network.view 支持 summary、schema 或 fields。summary 不接受 fields')
         if fields is not None or view in ('schema','fields'):
             from .network_fields import response_fields
+            if request_id:
+                hits = [r for r in self.requests[mark:] if r.get('id')==request_id and is_api_request(r)]
+                if len(hits)==1:
+                    rec = hits[0]
+                    path = path or urlsplit(rec['url']).path
+                    method = method or rec['method']
+                    if status is None:
+                        status = rec.get('status')
+                elif not path:
+                    return {'state':'ambiguous' if hits else 'not_captured','request_id':request_id,'fields':{}}
+            if view=='fields' and fields in (None,[]):
+                view,fields = 'schema',None
             return response_fields(self.requests[mark:], method=method or 'GET', path=path, fields=fields, view=view,
                                    status=200 if status is None else status, origin=origin, request_id=request_id)
         if type(limit) is not int or not 1 <= limit <= 50:
@@ -416,6 +432,7 @@ class Engine(InputControls, SelectControls, Navigation):
             if (origin and http_origin(request['url']) != origin) or (request_id and request.get('id') != request_id):
                 continue
             records.append({"method": request["method"], "path": parsed.path, "status": request.get("status"),
+                            **({'blocked':True} if request.get('blocked') else {}),
                             'request_id': request.get('id'), 'origin': http_origin(request['url']),
                             "ms": request.get("ms"), "finished": bool(request.get("finished")),
                             "error": request.get("network_error")})
