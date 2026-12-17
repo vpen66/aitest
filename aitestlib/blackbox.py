@@ -98,11 +98,66 @@ def init_workspace(path, url=None, command=None, desktop_profile=None):
 
 
 class Workspace:
+    @staticmethod
+    def _dsh_project_from_session_cache(project_cwd=None):
+        """Resolve the most recently active DSH session project when stdio cwd is a profile.
+
+        DSH's stdio MCP client currently starts child processes from the profile
+        directory, while the session project is persisted separately. Restrict
+        this fallback to DSH profile directories so ordinary CLI usage never
+        inspects DSH state or selects an unrelated project.
+        """
+        current = Path(project_cwd or os.getcwd()).expanduser().resolve()
+        dsh_home = Path(os.environ.get('DSH_HOME') or (Path.home() / '.dsh')).expanduser().resolve()
+        profiles = dsh_home / 'profiles'
+        try:
+            current.relative_to(profiles)
+        except ValueError:
+            return None
+
+        sessions = dsh_home / 'storages' / 'session_projcache' / 'sessions'
+        if not sessions.is_dir():
+            return None
+
+        candidates = []
+        for file in sessions.glob('*.json'):
+            try:
+                metadata = json.loads(file.read_text(encoding='utf-8'))
+                identity = metadata.get('record', {}).get('identity', {})
+                candidate = identity.get('cwd')
+                if not isinstance(candidate, str) or not candidate:
+                    continue
+                project = Path(candidate).expanduser().resolve()
+                if not project.is_dir():
+                    continue
+                candidates.append((file.stat().st_mtime_ns, project))
+            except (OSError, ValueError, json.JSONDecodeError, TypeError, AttributeError):
+                continue
+
+        if not candidates:
+            return None
+        candidates.sort(key=lambda item: item[0], reverse=True)
+        newest_time, newest_project = candidates[0]
+        # If two projects were updated at the same time, choosing one silently
+        # could put evidence in the wrong repository. Keep the safe profile cwd
+        # fallback in that rare multi-session case.
+        if any(project != newest_project and newest_time - timestamp <= 1_000_000_000
+               for timestamp, project in candidates[1:]):
+            return None
+        return newest_project
+
     @classmethod
     def default(cls):
-        """默认工作区不依赖客户端工作目录，首次启动只创建数据目录。"""
-        from .cli_session import HOME
-        root = Path(HOME).expanduser().resolve() / 'blackbox'
+        """默认工作区跟随 MCP 进程的项目目录，Profile 仍使用 AITEST_HOME。"""
+        explicit_project = os.environ.get('AITEST_PROJECT')
+        if explicit_project:
+            project = Path(explicit_project).expanduser().resolve()
+        else:
+            project = Path(os.getcwd()).expanduser().resolve()
+            project = cls._dsh_project_from_session_cache(project) or project
+        if not project.is_dir():
+            raise ValueError(f'项目目录不存在：{project}')
+        root = project / '.aitest' / 'blackbox'
         if root.is_symlink():
             raise ValueError('默认黑盒目录不允许符号链接')
         if not root.exists():

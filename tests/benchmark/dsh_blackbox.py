@@ -147,7 +147,7 @@ def run():
                             '--permission-mode','read-only','检查 '+url+'，再进行普通测试，完成后回到黑盒'],
                            cwd=base,env=env,timeout=55,check=True)
             assert srv.round==len(MODE_STEPS)+1
-            assert list((base/'data/blackbox/reports').glob('acceptance-*.json'))
+            assert list((base/'.aitest/blackbox/reports').glob('acceptance-*.json'))
             print('PASS plain mcp-serve, stable DSH tools, separate standard session, return to blackbox')
         finally:
             srv.shutdown()

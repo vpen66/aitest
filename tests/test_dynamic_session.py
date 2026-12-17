@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -37,6 +38,70 @@ class DynamicTest(unittest.IsolatedAsyncioTestCase):
                 await session.call('browser_open',{'url':'https://example.test','allow_writes':True})
             chrome.assert_not_called()
         self.assertFalse(list((self.root/'reports').iterdir()))
+
+    def test_default_workspace_follows_project_directory(self):
+        with tempfile.TemporaryDirectory() as project:
+            with patch('aitestlib.blackbox.os.getcwd',return_value=project):
+                workspace = Workspace.default()
+            self.assertEqual(workspace.root,Path(project).resolve()/'.aitest/blackbox')
+            self.assertTrue(workspace.dynamic)
+
+    def test_project_override_is_explicit_and_local(self):
+        with tempfile.TemporaryDirectory() as project, tempfile.TemporaryDirectory() as other:
+            with patch.dict('os.environ',{'AITEST_PROJECT':project},clear=False), \
+                    patch('aitestlib.blackbox.os.getcwd',return_value=other):
+                workspace = Workspace.default()
+            self.assertEqual(workspace.root,Path(project).resolve()/'.aitest/blackbox')
+            self.assertFalse((Path(other)/'.aitest').exists())
+
+    def test_dsh_session_project_is_used_when_stdio_cwd_is_profile(self):
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as project:
+            dsh_home = Path(home)/'.dsh'
+            profile = dsh_home/'profiles'/'desktop'
+            sessions = dsh_home/'storages'/'session_projcache'/'sessions'
+            profile.mkdir(parents=True)
+            sessions.mkdir(parents=True)
+            session = sessions/'session-current.json'
+            session.write_text(json.dumps({'record': {'identity': {'cwd': project}}}), encoding='utf-8')
+            with patch.dict('os.environ',{'HOME':home,'DSH_HOME':str(dsh_home)},clear=False), \
+                    patch('aitestlib.blackbox.Path.home',return_value=Path(home)), \
+                    patch('aitestlib.blackbox.os.getcwd',return_value=str(profile)):
+                workspace = Workspace.default()
+            self.assertEqual(workspace.root,Path(project).resolve()/'.aitest/blackbox')
+
+    def test_dsh_cache_is_ignored_outside_profile_cwd(self):
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as project, \
+                tempfile.TemporaryDirectory() as current:
+            dsh_home = Path(home)/'.dsh'
+            sessions = dsh_home/'storages'/'session_projcache'/'sessions'
+            sessions.mkdir(parents=True)
+            (sessions/'session-other.json').write_text(
+                json.dumps({'record': {'identity': {'cwd': project}}}), encoding='utf-8')
+            with patch('aitestlib.blackbox.Path.home',return_value=Path(home)), \
+                    patch('aitestlib.blackbox.os.getcwd',return_value=current):
+                workspace = Workspace.default()
+            self.assertEqual(workspace.root,Path(current).resolve()/'.aitest/blackbox')
+
+    def test_ambiguous_dsh_sessions_fall_back_to_profile_cwd(self):
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as first, \
+                tempfile.TemporaryDirectory() as second:
+            dsh_home = Path(home)/'.dsh'
+            profile = dsh_home/'profiles'/'desktop'
+            sessions = dsh_home/'storages'/'session_projcache'/'sessions'
+            profile.mkdir(parents=True)
+            sessions.mkdir(parents=True)
+            (sessions/'session-first.json').write_text(
+                json.dumps({'record': {'identity': {'cwd': first}}}), encoding='utf-8')
+            (sessions/'session-second.json').write_text(
+                json.dumps({'record': {'identity': {'cwd': second}}}), encoding='utf-8')
+            timestamp = 1_700_000_000
+            os.utime(sessions/'session-first.json',(timestamp,timestamp))
+            os.utime(sessions/'session-second.json',(timestamp,timestamp))
+            with patch.dict('os.environ',{'HOME':home,'DSH_HOME':str(dsh_home)},clear=False), \
+                    patch('aitestlib.blackbox.Path.home',return_value=Path(home)), \
+                    patch('aitestlib.blackbox.os.getcwd',return_value=str(profile)):
+                workspace = Workspace.default()
+            self.assertEqual(workspace.root,profile.resolve()/'.aitest/blackbox')
 
     def test_reject_non_web_or_ambiguous_urls(self):
         for url in [None,'','//example.test','file:///tmp/a','javascript:alert(1)',

@@ -62,6 +62,8 @@ aitest dump --match example.com
 2. 源码版按 [Agent Skill 安装说明](#作为-agent-skill-使用) 链接同一份 `SKILL.md` 和 `references/`。v0.2.0 用户可下载[对应的 Skill 压缩包](https://github.com/vpen66/aitest/releases/download/v0.2.0/aitest-skill-v0.2.0.zip)。首次安装前 `doctor` 显示 `skill_status: missing` 属于正常情况。
 3. 重新加载客户端，直接告诉 AI 测试地址和测试范围。默认使用黑盒，首次运行自动准备工作区。只使用 CLI 时可以跳过客户端配置。
 
+MCP 黑盒报告默认写入当前项目的 `.aitest/blackbox/`。DSH Desktop 的 stdio 子进程通常运行在 `~/.dsh/profiles/*`，aitest 会自动从最近 DSH 会话的项目记录解析真实工作目录，因此不需要在提示词里反复指定报告路径。普通 CLI 使用当前工作目录，`AITEST_PROJECT` 可以显式覆盖项目目录，`--blackbox-root` 可以显式指定完整黑盒工作区。多个 DSH 项目同时活跃且无法唯一判断时，会保守地使用 MCP 进程目录，避免把报告写入错误项目。
+
 下文 `examples/` 下的命令在[源码仓库](https://github.com/vpen66/aitest)根目录执行。
 
 ## 0.2 测试计划与质量报告
@@ -836,7 +838,8 @@ aitest clean --run-id 20261119-102543-purchase-orders-readonly --apply
 
 | 变量 | 作用 |
 |---|---|
-| `AITEST_HOME` | 会话缓存目录，默认 `~/.aitest`（Windows：`%USERPROFILE%\.aitest`）；只读 HOME/沙箱下设为可写目录 |
+| `AITEST_HOME` | 浏览器 Profile、会话缓存和日志目录，默认 `~/.aitest`（Windows：`%USERPROFILE%\.aitest`）；不决定项目报告目录 |
+| `AITEST_PROJECT` | 可选的项目根目录。默认使用 MCP 进程当前工作目录。DSH stdio 运行在 `~/.dsh/profiles/*` 时，会自动回退到最近 DSH 会话保存的项目目录 |
 | `AITEST_PROFILE` | 有头 Chrome 的持久目录，默认 `<AITEST_HOME>/chrome-profile` |
 | `AITEST_HEADLESS_PROFILE` | 无头 Chrome 的持久目录，默认 `<AITEST_HOME>/chrome-profile-headless`。所有站点共用 |
 | `AITEST_ENDPOINT` | 固定 CDP 端点，命令行 `--endpoint` 优先 |
@@ -917,7 +920,7 @@ agent：aitest attach → dump → explore/probe/contract → 生成场景 → r
 
 ## DSH 独立黑盒工作区
 
-`aitest mcp-serve` 默认按黑盒执行，无需指定工作区。下面的专用启动方式用于锁定黑盒或限制 DSH 的其他工具。普通 DSH 桌面会话中，`aitest` 的服务策略无法限制客户端的 Shell 和文件工具。专用模式使用独立目录、DSH headless 配置和 MCP 工具白名单，保留桌面配置。
+`aitest mcp-serve` 默认按黑盒执行，工作区自动跟随 MCP 进程的当前项目目录。项目报告默认写入 `<项目目录>/.aitest/blackbox/`，不会写到 `~/.aitest/blackbox/`。下面的专用启动方式用于锁定黑盒或限制 DSH 的其他工具。普通 DSH 桌面会话中，`aitest` 的服务策略无法限制客户端的 Shell 和文件工具。专用模式使用独立目录、DSH headless 配置和 MCP 工具白名单，保留桌面配置。
 
 如需独立工作区，首次创建后，在每次任务中直接写明获准测试的地址。更换地址无需改 MCP 配置或重启 DSH。请勿在地址中包含凭据或登录令牌。
 
@@ -927,9 +930,9 @@ aitest blackbox-run "$HOME/aitest-acceptance" --check
 aitest blackbox-run "$HOME/aitest-acceptance" --task '复测 https://example.com/#/orders 并报告未测项'
 ```
 
-DSH Desktop 使用 `args: ["mcp-serve"]` 即可。若要指定自己的材料目录并锁定黑盒，再加 `--blackbox-root /绝对路径/aitest-acceptance`。在聊天中说“帮我黑盒测试 https://example.com/#/orders”。DSH 使用 `browser_open {"url":"https://example.com/#/orders"}` 打开页面，返回首屏状态、实际来源、`write_guard`、`run_id` 和匹配的 `case_ids`。
+DSH Desktop 使用 `args: ["mcp-serve"]` 即可。DSH 的 stdio 子进程通常运行在 `~/.dsh/profiles/*`，aitest 会自动读取最近 DSH 会话保存的项目目录并写入该项目的 `.aitest/blackbox`。多个 DSH 项目同时活跃且无法唯一判断时会保守回退到 MCP 进程目录。需要强制指定时，可设置一次 `AITEST_PROJECT=/绝对路径/项目`，或使用 `--blackbox-root /绝对路径/工作区`。在聊天中说“帮我黑盒测试 https://example.com/#/orders”。DSH 使用 `browser_open {"url":"https://example.com/#/orders"}` 打开页面，返回首屏状态、实际来源、`write_guard`、`run_id` 和匹配的 `case_ids`。
 
-- 尚未选站时 `browser_status` 返回 `next=browser_open`，浏览器还未启动。只接受任务中用户指定的 HTTP(S) 地址。MCP 本身无法验证地址是否来自用户，请只对可信客户端启用动态模式。
+- 报告路径由 MCP 工作区决定。已有 `~/.aitest/blackbox` 不会自动搬迁，新测试从项目目录启动后会写入项目目录。尚未选站时 `browser_status` 返回 `next=browser_open`，浏览器还未启动。只接受任务中用户指定的 HTTP(S) 地址。MCP 本身无法验证地址是否来自用户，请只对可信客户端启用动态模式。
 - 同一显示模式下复用 Chrome。协议、主机或端口变化时切换测试标签页，保存原站报告，为新站重新加载验收计划。浏览器正常跟随重定向，若最终来源改变，自动操作会暂停以便核对站点。切回原站不会重置同一 MCP 进程中已执行的用例。
 - 黑盒验收计划按来源隔离，浏览器 Profile 按显示模式共享。需求、历史材料和报告目录仍属于整个工作区。需要隔离材料的项目请分开工作区。
 - 只测一个站点时，可在 `blackbox-init` 传 `--url https://example.com` 固定来源。已有固定工作区保留原限制，不开放 `browser_open`。

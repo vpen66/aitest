@@ -21,6 +21,9 @@ class ModeTest(unittest.IsolatedAsyncioTestCase):
         home = patch('aitestlib.cli_session.HOME',str(self.home))
         home.start()
         self.addCleanup(home.stop)
+        project = patch.dict('os.environ',{'AITEST_PROJECT':str(self.home)},clear=False)
+        project.start()
+        self.addCleanup(project.stop)
         self.workspace = Workspace.default()
         self.opener = AsyncMock()
         self.sessions = SessionModes(self.workspace,self.opener)
@@ -82,7 +85,7 @@ class ModeTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.sessions.standard)
 
     def test_default_workspace_preserves_documents(self):
-        path = self.home/'blackbox/requirements/check.md'
+        path = self.home/'.aitest/blackbox/requirements/check.md'
         path.write_text('spec')
         self.assertEqual(Workspace.default().root,self.workspace.root)
         self.assertEqual(path.read_text(),'spec')
