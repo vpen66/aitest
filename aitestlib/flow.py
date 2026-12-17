@@ -1,7 +1,8 @@
 """将多段预先授权的页面操作、检查和网络回读合并到一次调用。"""
 import asyncio
-from .executor import execute_until, prepare
+from .executor import attach_expectations, execute_until, prepare
 from .observations import checkbox_specs
+from .result_summary import network_delta, pause_summary
 
 
 def expand_stages(stages):
@@ -48,12 +49,17 @@ def prepare_flow(stages, allow_writes=False):
     if not allow_writes and any(isinstance(s,dict) and 'matrix_edit' in s for s in stages):
         raise ValueError('matrix_edit 需要写入授权 allow_writes=true')
     total = 0
+    conditioned = False
     stages = expand_stages(stages)
     for index, stage in enumerate(stages, 1):
         if (not isinstance(stage, dict) or stage.keys() - {'name', 'actions', 'evidence'}
                 or not isinstance(stage.get('name'), str) or not stage['name'].strip()):
             raise ValueError(f'第 {index} 段需要 name 和 actions，可附 evidence')
-        total += len(prepare(stage.get('actions'), allow_writes))
+        steps = prepare(stage.get('actions'), allow_writes)
+        total += len(steps)
+        conditioned = conditioned or any(
+            'wait_for' in item or 'expect' in item or name == 'tree_check'
+            for name, arg, item, timeout in steps)
         if 'evidence' in stage:
             from .network_fields import response_fields
             spec = stage['evidence']
@@ -62,19 +68,103 @@ def prepare_flow(stages, allow_writes=False):
             response_fields([], **spec)
     if total > 100:
         raise ValueError('流程展开后最多 100 步')
+    if not conditioned:
+        raise ValueError('run_flow 至少需要一个 expect、check、wait_for、open_dialog 或 tree_check 验证条件')
     return total
 
 
-async def run_flow(eng, stages, allow_writes=False, *, record=None):
+def _apply_final_expect(stages, expect=None, expect_dialog=None):
+    if expect is None and expect_dialog is None:
+        return stages
+    if not isinstance(stages, list) or not stages or 'actions' not in stages[-1]:
+        raise ValueError('顶层 expect/expect_dialog 需要最后一段包含 actions')
+    stages = [dict(stage) for stage in stages]
+    stages[-1]['actions'] = attach_expectations(stages[-1]['actions'], expect, expect_dialog)
+    return stages
+
+
+def prepare_suite(cases, allow_writes=False):
+    """预检整份业务套件；套件至少两个用例，避免把单动作调用换个名字继续跑。"""
+    if not isinstance(cases, list) or not 2 <= len(cases) <= 24:
+        raise ValueError('run_suite 需要 2–24 个 cases；一个业务目标批量提交多个独立用例')
+    prepared = []
+    seen = set()
+    total = 0
+    for index, case in enumerate(cases, 1):
+        if (not isinstance(case, dict) or case.keys() - {'id', 'name', 'stages', 'expect', 'expect_dialog', 'cleanup', 'readback'}
+                or not isinstance(case.get('stages'), list) or not case['stages']):
+            raise ValueError(f'第 {index} 个用例需要 stages，可附 id、name、expect、expect_dialog、cleanup、readback')
+        name = case.get('name') or f'case-{index}'
+        if not isinstance(name, str) or not name.strip() or len(name) > 120:
+            raise ValueError(f'第 {index} 个用例 name 需要不超过 120 字符')
+        ident = case.get('id') or f'case-{index}'
+        if not isinstance(ident, str) or not ident.strip() or len(ident) > 80 or not ident.isprintable():
+            raise ValueError(f'第 {index} 个用例 id 需要 1–80 个可打印字符')
+        if ident in seen:
+            raise ValueError(f'用例 id 重复：{ident}')
+        seen.add(ident)
+        stages = _apply_final_expect(case['stages'], case.get('expect'), case.get('expect_dialog'))
+        steps = prepare_flow(stages, allow_writes)
+        total += steps
+        cleanup = case.get('cleanup')
+        if cleanup is not None:
+            if not isinstance(cleanup, list) or not 1 <= len(cleanup) <= 50:
+                raise ValueError(f'第 {index} 个用例 cleanup 需要 1–50 个动作')
+            prepare(cleanup, allow_writes)
+        readback = case.get('readback')
+        if readback is not None:
+            if isinstance(readback, dict):
+                readback = [readback]
+            if not isinstance(readback, list) or not 1 <= len(readback) <= 8:
+                raise ValueError(f'第 {index} 个用例 readback 需要对象或 1–8 个对象')
+            from .contracts import validate_network
+            normalize = []
+            for spec in readback:
+                if not isinstance(spec, dict):
+                    raise ValueError('readback 每项需要 response 条件')
+                spec = dict(spec)
+                spec['method'] = spec.get('method', 'GET').upper()
+                if spec['method'] not in ('GET', 'HEAD'):
+                    raise ValueError('readback 只允许 GET 或 HEAD')
+                if not any(key in spec for key in ('json', 'schema', 'response_contains')):
+                    raise ValueError('readback 需要 json、schema 或 response_contains 字段断言')
+                validate_network('response', spec)
+                normalize.append(spec)
+            readback = normalize
+        prepared.append({'id': ident, 'name': name.strip(), 'stages': stages, 'steps': steps,
+                         'cleanup': cleanup, 'readback': readback})
+    if total > 300:
+        raise ValueError('套件展开后最多 300 步')
+    return prepared
+
+
+async def run_flow(eng, stages, allow_writes=False, *, record=None, expect=None, expect_dialog=None):
+    stages = _apply_final_expect(stages, expect, expect_dialog)
     total = prepare_flow(stages, allow_writes)
     stages = expand_stages(stages)
     rows = []
+    assertions = []
+    expected_interactions = 0
+    messages, errors, dialogs, fields, controls = [], [], [], [], []
     completed = 0
-    for stage in stages:
+    flow_mark = eng.mark()
+    for stage_index, stage in enumerate(stages, 1):
         mark = eng.mark()
         result = await execute_until(eng, stage['actions'], allow_writes)
         completed += result['completed']
+        expected_interactions += result.get('expected_interactions', 0)
+        for assertion in result.get('assertions', []):
+            assertion['id'] = f's{stage_index}-{assertion["id"]}'
+            assertion['stage'] = stage_index
+            assertions.append(assertion)
+        delta = result.get('ui_delta', {})
+        for target, key in ((messages, 'messages'), (errors, 'errors'), (dialogs, 'dialogs'),
+                            (fields, 'changed_fields'), (controls, 'changed_controls')):
+            for item in delta.get(key, []):
+                if item not in target:
+                    target.append(item)
         row = {'name':stage['name'], **{k: result[k] for k in ('status','completed','writes','ms','observations','checks')}}
+        row.update({k: result[k] for k in ('page', 'ui_delta', 'network_delta', 'pause', 'assertions', 'cursor') if k in result})
         rows.append(row)
         if result['reason']:
             row.update(reason=result['reason'], detail=result['detail'], events=result['events'])
@@ -98,5 +188,17 @@ async def run_flow(eng, stages, allow_writes=False, *, record=None):
                 break
         if record:
             record(result)
-    return {'status':rows[-1]['status'], 'planned':total, 'completed':completed, 'stages':rows,
+    pause = rows[-1].get('pause')
+    if pause is None and rows[-1].get('reason'):
+        pause = pause_summary(rows[-1]['reason'], rows[-1].get('detail'), completed, total)
+    page = rows[-1].get('page') or {}
+    page['changed'] = any(row.get('page', {}).get('changed') for row in rows)
+    return {'status':rows[-1]['status'], 'planned':total, 'completed':completed,
+            'actions_completed':completed, 'actions_total':total, 'stages':rows,
+            'reason':rows[-1].get('reason'), 'detail':rows[-1].get('detail'),
+            'writes':sum(row.get('writes',0) for row in rows),
+            'assertions':assertions, 'expected_interactions':expected_interactions, 'page':page,
+            'ui_delta':{'messages':messages, 'errors':errors, 'dialogs':dialogs,
+                        'changed_fields':fields, 'changed_controls':controls},
+            'network_delta':network_delta(eng, flow_mark), 'pause':pause,
             'remaining_stages':len(stages)-len(rows), 'state':eng.live.state, 'cursor':eng.live.cursor}

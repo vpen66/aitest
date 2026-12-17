@@ -69,6 +69,9 @@ class Acceptance:
         self.read = set()
         self.offsets = {}
         self.evidence = []
+        self.evidence_details = []
+        self.metrics = None
+        self.write_audit = None
         self.exploration = Exploration()
         from .history import _manual
         self.warnings = []
@@ -199,24 +202,58 @@ class Acceptance:
             self.save()
         return row
 
-    def summary(self, *, full=False):
+    def summary(self, *, full=False, write_audit=None):
         count = len(self.rows)
         done = sum(r['status'] in ('review','passed') for r in self.rows.values())
         passed = sum(r['status']=='passed' for r in self.rows.values())
         unmatched = sorted({r['ref'] for r in self.regression} - self.rows.keys())
-        return {'run_id':self.id,'origin':self.origin,'status':'passed' if count and count == passed and not unmatched and not self.warnings else 'review',
+        exploration = self.exploration.summary(full=full)
+        outcomes = exploration.get('outcomes', {})
+        writes = write_audit or {}
+        return {'run_id':self.id,'origin':self.origin,
+                'status':('passed' if count and count == passed and not unmatched and not self.warnings else 'review')
+                         if count else 'exploration_review',
+                'mode':'acceptance' if count else 'exploration',
+                'planned_cases':count, 'coverage_mode':'predefined_plan' if count else 'no_predefined_plan',
                 'regression':{'manual_review':self.regression[:30], 'missing':unmatched, 'unreadable':self.warnings},
                 'total':count,'executed':done,'passed':passed,'coverage_pct':round(100*done/count,1) if count else None,
-                'network_policy':'audit','write_guard':'off','exploration':self.exploration.summary(full=full),
-                'writes_dispatched':self.sent,'blocked_writes':0,'cases':self.rows,'evidence':self.evidence}
+                'network_policy':'audit','write_guard':'off','exploration':exploration,
+                'exploration_runs':exploration.get('runs',0), 'observed':outcomes.get('observed',0),
+                'verified':outcomes.get('verified',0), 'paused':outcomes.get('paused',0),
+                'expected_interactions':exploration.get('expected_interactions',0),
+                'recoverable_business_errors':(exploration.get('pause_classes') or {}).get('recoverable_business_error',0),
+                'unexpected_runtime_errors':(exploration.get('pause_classes') or {}).get('unexpected_runtime_error',0),
+                'planned_writes_dispatched':self.sent,
+                'exploration_writes_dispatched':max(0, writes.get('total',0)-self.sent),
+                'write_audit_total':writes.get('total',0),
+                'readbacks_verified':(writes.get('readbacks') or {}).get('verified',0),
+                'writes_dispatched':self.sent,'writes_dispatched_scope':'planned_acceptance_only',
+                'blocked_writes':0,'cases':self.rows,'evidence':self.evidence,
+                'evidence_details':self.evidence_details[-100:]}
+
+    def record_evidence(self, item):
+        path = item.get('saved') if isinstance(item, dict) else item
+        if not isinstance(path, str) or not path:
+            return
+        if path not in self.evidence:
+            self.evidence.append(path)
+        if isinstance(item, dict) and not any(row.get('saved') == path for row in self.evidence_details):
+            self.evidence_details.append(item)
 
     def save(self, metrics=None, write_audit=None):
+        if metrics is not None:
+            self.metrics = metrics
+        if write_audit is not None:
+            self.write_audit = write_audit
         folder = self.root / 'reports'
         if folder.resolve() != folder:
             raise PolicyError('报告目录不允许符号链接')
         path = folder / ('acceptance-' + self.id + '.json')
         tmp = path.with_suffix('.tmp')
         with tmp.open('x',encoding='utf-8') as stream:
-            json.dump({**self.summary(full=True),'metrics':metrics,'write_audit':write_audit},stream,ensure_ascii=False,indent=2)
+            json.dump({**self.summary(full=True, write_audit=self.write_audit),
+                       'metrics':self.metrics,'write_audit':self.write_audit,
+                       'snapshot_at':int(time.time())},
+                      stream,ensure_ascii=False,indent=2)
         tmp.replace(path)
         return path.name

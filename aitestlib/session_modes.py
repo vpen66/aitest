@@ -76,6 +76,7 @@ class StandardSession:
                 self.server.retry_after = 0
                 await asyncio.wait_for(self.server.eng(),30)
             self.server.live_cursor = self.server.quality.snapshots.last = None
+            self.server.query_cache.clear()
             result = json.loads(await self.server.call('live_state',{}))
             result.update(origin=origin,session_reset=bool(previous and not reuse))
             self.failed = False

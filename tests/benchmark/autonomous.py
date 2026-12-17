@@ -82,7 +82,7 @@ def run():
             assert frame['count']==2 and frame['reason']=='choose_element'
             assert call('live_frame',selector='button',index=0,scale=2,mode='region')['reason']=='focused'
             shot = call('save_evidence',case_id='RT-tree')
-            assert (Path(t)/'blackbox'/shot['saved']).is_file()
+            assert (Path(t)/'.aitest/blackbox'/shot['saved']).is_file()
             call('blackbox_files',action='write',path='reports/self.md',content='本轮')
             assert call('blackbox_files',action='read',path='reports/self.md')['content']=='本轮'
             failed = call('execute_until',case_id='RT-check',actions=[{'check':{'rows':4},'timeout':.2}])
@@ -90,7 +90,7 @@ def run():
             report = call('quality_report')
             data = report['acceptance']['exploration']
             assert data['needs_review']==['RT-check'] and data['outcomes']=={'verified':2,'paused':1},data
-            assert data['evidence']['RT-tree']==[shot['saved']]
+            assert shot['saved'] in data['evidence']['RT-tree']
             assert report['acceptance']['coverage_pct'] is None
             print('PASS field boundary, visual candidates, free evidence, read own report, failed assertion flagged')
         finally:

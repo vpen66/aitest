@@ -287,6 +287,61 @@ async def cmd_run(args):
     return exit_code
 
 
+async def cmd_replay_suite(args):
+    """不经过模型，按 run_suite 固化的 JSON 套件直接回放。"""
+    from pathlib import Path
+    from .acceptance import Acceptance
+    from .blackbox import Workspace
+    from .flow import prepare_suite
+    from .mcpsrv import Server
+    from .web_semantics import http_origin
+
+    path = Path(args.suite).expanduser().resolve()
+    if (not path.is_file() or path.suffix != '.json' or path.parent.name != 'scenarios'
+            or not (path.parents[1] / '.aitest-blackbox.json').is_file()):
+        print('✗ 需要黑盒工作区 scenarios/*.json 中的固化套件', file=sys.stderr)
+        return 2
+    root = path.parents[1]
+    rel = path.relative_to(root).as_posix()
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+        if not isinstance(data, dict) or data.get('version') != 1:
+            raise ValueError('固化套件版本不支持')
+        prepared = prepare_suite(data.get('cases'), bool(args.allow_writes))
+    except (OSError, ValueError, TypeError) as exc:
+        print(f'✗ {exc}', file=sys.stderr)
+        return 2
+    eng = await _open(args)
+    try:
+        origin = http_origin(eng.target.get('url', ''))
+        workspace = Workspace(root)
+        if workspace.dynamic:
+            workspace = workspace.bind(origin)
+        elif workspace.origin != origin:
+            raise ValueError(f'当前页面来源 {origin} 与套件工作区 {workspace.origin} 不一致')
+        gate = Acceptance(workspace)
+        workspace.acceptance = gate
+        eng.acceptance = gate
+        server = Server(lambda: eng, workspace=workspace)
+        server.acceptance = gate
+        server.engine = eng
+        payload = {'path': rel, 'on_pause': args.on_pause,
+                   'timeout_seconds': args.timeout_seconds, 'allow_writes': bool(args.allow_writes)}
+        result = json.loads(await server.call('replay_suite', payload))
+        report = server.report()
+        print(json.dumps({
+            'status': result.get('status'), 'cases_total': result.get('cases_total'),
+            'cases_completed': result.get('cases_completed'),
+            'assertions_total': result.get('assertions_total'),
+            'assertions_passed': result.get('assertions_passed'),
+            'replayed_from': rel, 'report': report.get('file'),
+            'saved_suite': result.get('saved_suite'),
+        }, ensure_ascii=False))
+        return 0 if result.get('status') == 'completed' else 1
+    finally:
+        await eng.close()
+
+
 # ---------------- 参数 ----------------
 def build_parser():
     from .cli_parser import build_parser as parser

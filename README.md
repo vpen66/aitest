@@ -9,8 +9,8 @@
 | 要完成的任务 | 推荐入口 |
 |---|---|
 | 观察页面变化、定位控件 | `aitest live` 或 MCP `live_state`、`query_ui` |
-| 连续填表并检查结果 | `aitest live --file` 或 MCP `execute_until` |
-| 验证必填、长度和非法字符 | MCP `field_validation`，默认恢复并回读原值 |
+| 一批业务用例连续执行并检查 | MCP `run_suite`；单用例用 `run_flow`，CLI 短计划用 `aitest live --file` |
+| 验证多个字段的必填、长度和非法字符 | MCP `field_validation_batch`，一次 2–8 组并恢复原值 |
 | 检查弹窗、下拉框或图表 | 开启画面流后调用 `live_frame`，自动选择变化区域 |
 | 回放场景、核对历史漏测 | `aitest run`、`aitest execute` 或 MCP `regression_check` |
 
@@ -62,7 +62,7 @@ aitest dump --match example.com
 2. 源码版按 [Agent Skill 安装说明](#作为-agent-skill-使用) 链接同一份 `SKILL.md` 和 `references/`。v0.2.0 用户可下载[对应的 Skill 压缩包](https://github.com/vpen66/aitest/releases/download/v0.2.0/aitest-skill-v0.2.0.zip)。首次安装前 `doctor` 显示 `skill_status: missing` 属于正常情况。
 3. 重新加载客户端，直接告诉 AI 测试地址和测试范围。默认使用黑盒，首次运行自动准备工作区。只使用 CLI 时可以跳过客户端配置。
 
-MCP 黑盒报告默认写入当前项目的 `.aitest/blackbox/`。DSH Desktop 的 stdio 子进程通常运行在 `~/.dsh/profiles/*`，aitest 会自动从最近 DSH 会话的项目记录解析真实工作目录，因此不需要在提示词里反复指定报告路径。普通 CLI 使用当前工作目录，`AITEST_PROJECT` 可以显式覆盖项目目录，`--blackbox-root` 可以显式指定完整黑盒工作区。多个 DSH 项目同时活跃且无法唯一判断时，会保守地使用 MCP 进程目录，避免把报告写入错误项目。
+MCP 黑盒报告默认写入当前项目的 `.aitest/blackbox/`。优先级为 `--blackbox-root`、`AITEST_PROJECT`、显式工作目录、DSH 当前 `DSH_SESSION_ID` 的精确项目记录，最后才是最近 DSH 会话的兼容回退。普通 CLI 使用当前工作目录。`metrics.workspace`／`quality_report.workspace` 返回 `root`、`source`、`session_file`、`ambiguous` 和 `warning`；多个项目近期同时活跃而无法唯一判断时不会静默选择另一项目，会回退并给出 warning，此时应显式设置 `AITEST_PROJECT`。
 
 下文 `examples/` 下的命令在[源码仓库](https://github.com/vpen66/aitest)根目录执行。
 
@@ -98,11 +98,14 @@ python3 tests/benchmark/blackbox.py
 python3 tests/benchmark/acceptance.py
 python3 tests/benchmark/unattended.py
 python3 tests/benchmark/run.py
+python3 tests/benchmark/roundtrip.py
 ```
 
 安装 DSH 后可运行 `python3 tests/benchmark/dsh_blackbox.py`。该测试使用临时 DSH 配置、本机模拟模型端点和真实 Chrome，检查工具清单、文档读取、页面操作及报告写入。可用 `DSH_BIN` 指定 CLI 绝对路径，不调用外部模型。
 
 基准使用临时本地 HTTP 订单页、内存记录和隔离的无头 Chrome。运行正常和预置缺陷两组用例，检查失败动作和诊断、写入后清理、真实 stdio MCP、短引用、两套浏览器身份和错误身份拦截。计时对照使用同一版引擎分别指定旧的 1.2 秒等待和默认自适应等待。基准报告保存在 `.aitest/reports/benchmark/`。结果反映给定测试用例的检测能力，未衡量大模型自主发现缺陷的比例。
+
+`roundtrip.py` 在同一临时页面和真实 stdio MCP 下比较“逐动作调用并补观察”的旧编排与“一次 `run_flow` 携带预期、回读断言和自动取证”的新编排，输出工具调用数、工具/动作/检查耗时、暂停、断言、写入/回读和证据数。该脚本不调用真实模型，因此 `estimated_model_wait_ms` 只是按上表命令所列的真实 DSH 基线平均等待推算，不能冒充模型实测；真实基线仍以 DSH 会话的 `metrics.timing` 为准。
 
 `unattended.py` 通过真实 stdio MCP 启动临时无头 Chrome，验证语义裁剪、字段边界、原值恢复和进程清理。两套浏览器基准都只使用本机回环地址。
 
@@ -209,6 +212,7 @@ aitest env --offline                                      # 只读本地元数�
 | `aitest generate <规则.yaml> --out <套件目录>` | 复用动作，生成带来源和覆盖路径的普通场景 |
 | `aitest run --suite <目录> --changed <Git 基准> [--list]` | 按改动选测，`--list` 离线预览 |
 | `aitest run --suite <目录> --workers <配置.yaml>` | 在独立浏览器与测试数据上并行回归 |
+| `aitest replay-suite <scenarios/suite-*.json> --allow-writes` | 不经过模型，直接回放 `run_suite` 固化的安全套件 |
 | `aitest suggest <scenario.yaml>` | 在现有场景上再生成一批候选断言 |
 | `aitest probe [--matrix] [...]` | 黑盒探测：边界值矩阵反推字段规则 |
 | `aitest contract --repo <后端仓库> [...]` | 从 Java/Spring 代码推导语义断言候选 |
@@ -441,11 +445,46 @@ actions:
 
 ### MCP 增量读取和视觉模式
 
-- 调用 `live_state {}` 获取当前状态与 `cursor`，用 `{"delta":true}` 续读，或只传 `{"wait_ms":1500}` 等下一批事件，最长 8 秒。首次直接等待从调用时开始。显式传 `since` 独立读取历史，不移动自动游标。每次最多返回 40 条，`more=true` 时继续读取。连接内保留最近 256 条业务事件。视觉变化单独合并在 `visual`，不会占用业务队列、推进业务游标或打断业务等待。游标过期或重连时返回 `reset=true` 和当前状态。计划结果只附最近 16 条，可从它的 `since` 读取过程。
+- 首次 `live_state {}` 返回完整状态与 `cursor`；之后同一会话的 `live_state {}` 自动按游标返回增量，无变化时是 `changed=false`，不再重复 `state`。需要重新拿完整状态时传 `{"full":true}`；也可 `{"delta":true}`、只传 `{"wait_ms":1500}` 等下一批事件（最长 8 秒）。显式传 `since` 独立读取历史，不移动自动游标。每次最多返回 40 条，`more=true` 时继续读取。连接内保留最近 256 条业务事件。视觉变化单独合并在 `visual`，不会占用业务队列、推进业务游标或打断业务等待。游标过期或重连时返回 `reset=true` 和当前状态。计划结果只附最近 16 条，可从它的 `since` 读取过程。
 - `query_ui {}` 获取可见字段、按钮、页签、弹层、加载与校验状态。`scope` 默认 `active`，也可传 `page` 或 `layer`。`query` 按名称或提示文本过滤，`limit` 默认每类 24 条，最多 50 条。`include` 可选 `fields`、`values`、`buttons`、`tabs`、`dialogs`、`options`、`validation`、`loading`。例如 `{"query":"商品","include":["values","validation"]}`。默认不返回输入值。显式读取时按类型、名称和标签等特征遮蔽密码、密钥等字段，标记 `redacted`。自定义命名可能漏识别，按需选择范围。
 - `execute_until` 默认 `vision=off`。显式传 `"vision":"auto"` 后，仅在未知状态、意外页面弹层或未就绪时尝试附一张 JPEG。截图可能包含页面敏感数据。
-- 对 Canvas 或动画，调用 `live_state {"vision":"stream"}` 开启本地画面检测。直接调用 `live_frame {}`，首帧最长等待 2 秒，`wait_ms` 可调至 0–8000 毫秒。首张返回全图，后续合并上次取图以来的变化区域。覆盖面积达到 75% 或裁剪后数据没有变小时返回全图。返回的 `frame` 是画面编号，`size` 是原图宽高，`box` 是裁剪区域的左、上、右、下边界。默认模式重复读取相同帧仅返回 `unchanged=true` 和元数据。仅需全图或最近一次变化时分别指定 `mode=full` 或 `mode=region`。旧参数 `crop` 仍可使用，不能与 `mode` 同传。调用 `live_state {"vision":"off"}` 停止并释放缓存。CLI `--vision` 仅输出变化范围，不保存图片。
+- 对 Canvas 或动画，调用 `live_state {"vision":"stream"}` 开启本地画面检测。直接调用 `live_frame {}`，首帧最长等待 2 秒，`wait_ms` 可调至 0–8000 毫秒。首张返回全图，后续合并上次取图以来的变化区域。覆盖面积达到 75% 或裁剪后数据没有变小时返回全图。`mode=full` 可配 `scale` 缩放整图；局部用 `selector`（可配 `index`、`scale`、`mode=region`），`mode=region` 不带 `selector` 会明确报错。返回的元数据包含 `mode`、`crop_source`、`original_size`、`returned_size`、`bytes`、`frame`、`box` 和 crop 原因。默认模式重复读取相同帧仅返回 `unchanged=true` 和元数据。旧参数 `crop` 仍可使用，不能与 `mode` 同传。调用 `live_state {"vision":"off"}` 停止并释放缓存。CLI `--vision` 仅输出变化范围，不保存图片。
 - 画面流只缓存最近的关键帧，缩略图比较可能忽略细小变化。页面事件会合并，提示文本和按钮名可能包含业务信息。观察器不读取输入值，不在事件流里记录请求体、请求头或查询参数。精确检查表格、嵌套组件或业务数据时使用 `inspect_feature`、`table` 和场景断言。
+
+### 紧凑结果、预期分支和证据关联
+
+`execute_until` 和 `run_flow` 在保留原字段的同时返回统一摘要：`page`（URL、标题、是否变化）、`ui_delta`（提示、校验、弹层、字段标签变化）、`network_delta`（按 `request_id` 去重的请求、路径、状态和 `outcome`）、`table_diff`、`assertions`、`readback`、`evidence` 和 `pause`。默认只含状态、路径和脱敏摘要，不返回完整响应体或页面树；传入 `include` 可裁剪扩展字段，但 `page/ui_delta/network_delta/assertions/readback/evidence` 这些紧凑核心始终保留，避免模型看不到验证状态而重复查询。`run_flow` 的 stages 同样携带这些字段，顶层合并去重。动作成功后先使用返回摘要，只有缺失关键字段才补调观察工具。黑盒 MCP 的工具清单默认只暴露 `run_suite` 作为页面动作入口，`run_flow` 和 `execute_until` 是隐藏兼容入口；`run_flow` 至少需要一个 `expect`、`check`、`wait_for`、`open_dialog` 或 `tree_check` 条件。
+
+### 批量业务套件：默认省掉逐动作往返
+
+`run_suite` 一次接收 2–24 个相对独立的业务用例，每个用例有 `id`、`name`、`stages`（含义同 `run_flow`，也支持顶层 `expect`/`expect_dialog`）。工具在服务端连续执行整批：用例内合并连续动作、等待、校验、网络断言、回读和证据；默认 `on_pause=stop`，遇到未预期状态立即停下并返回已完成结果，避免后续用例级联误判。每个用例都带显式断言，单个用例的完整链路建议 3–6 个动作，一次 `run_suite` 调用通常能覆盖整批或整组有关联的测试点。结果含 `cases_total/cases_completed`、各用例明细、`assertions_total/assertions_passed` 和 `actions_total/actions_completed`；`metrics.suites` 记录套件调用次数、提交用例数和完成数。
+
+整批全部完成后，工具会自动把不含密码、验证码等敏感输入的安全用例固化到 `scenarios/suite-*.json`，返回 `saved_suite`。完全相同内容会去重复用同一文件；修改后的同页面同用例集生成 `suite_key`/`suite_version` 递增的新文件。后续复查用 `replay_suite {"path":"scenarios/suite-....json"}`，或在终端不经过模型运行 `aitest replay-suite .aitest/blackbox/scenarios/suite-....json --allow-writes`。回放仍复用黑盒工作区和验收报告；套件文件须来自本项目 `.aitest/blackbox/scenarios/`。`run_flow` 仍可用于单用例兼容，但不再出现在黑盒工具清单中。
+
+`field_validation_batch` 一次接收 2–8 个字段及各自 cases，逐字段触发即时校验、恢复原值并分别生成断言和 exploration 记录，减少逐字段调用模型的轮次；黑盒工具清单隐藏了旧的单字段 `field_validation`，直接调用仍兼容。
+
+`page_inventory` 一次汇总当前 URL、标题、页签、字段标签、按钮、校验、表格列与行数；传 `all_tabs=true` 或 `tabs:[...]` 会依次切换页签采集并恢复原页签。默认不返回输入值（`include_values=true` 才按脱敏规则读取），页面盘点应优先于逐控件 `query_ui`。
+
+`page_inventory.known_suites` 会列出同工作区中针对当前 URL/路由、带页面元数据的已固化套件；其索引只包含版本、页面、用例数、创建时间，不读取源数据。适合在重新规划前先判断能否 `replay_suite`。新保存的套件 JSON 写入 `page`（URL/标题）和 `created_at`，以便后续匹配。
+
+`run_suite` 因未预期结果在用例中途停下时，返回 `checkpoint`。下一次传 `run_suite {"checkpoint":"..."}` 只继续尚未尝试的剩余用例；在只读核对当前页面后，可再传 `resume_actions` 仅为暂停的用例追加下一步动作，已成功与已执行动作不会重放。续跑成功会生成 `scenarios/draft-resume-*.json`，作为待复核的预期分支草稿，不会自动改写正式套件。checkpoint 仅保存在当前 MCP 服务进程内，消费一次即失效；需要跨进程恢复时应使用已提交的 `saved_suite` 或重新规划。
+
+每个 `run_suite` 用例可附 `cleanup` 动作数组。无论用例通过还是暂停，清理动作都会执行并单列在 `cases[].cleanup`；清理失败不会覆盖原始暂停原因，但如果原用例通过而清理失败，该用例会转为暂停等待处理。
+
+断言的状态拆分为 `passed`、`failed`、`not_evaluated`、`blocked`：流程在断言求值前被弹窗、校验等中断的，`status=not_evaluated`；被网络错误、页面异常或环境阻塞而无法求值的为 `blocked`，两者 `ok=null`，不再计入失败；只有真正求得条件为假的才是 `failed`。`quality_report` 和 `metrics` 分别统计 `not_evaluated` 和 `blocked`。验收 JSON 每次保存当前 `metrics/write_audit` 快照并带 `snapshot_at`，后续 `save_evidence` 会刷新快照，不再保留早期 `quality_report` 的旧数值。
+
+断言在发生时记录，不依赖事后手写报告。每个 `assertions` 条目包含 `id`、`step`、`expected`、`actual`、`status`、`cursor`、`request_ids`、`failure` 和关联的 `evidence`；`checks` 保留兼容结构。`expect.validation` 可声明字段校验分支，`expect_dialog` 可声明预期弹层并在给出 `action` 时继续点击弹层内按钮。命中的预期交互计入 `expected_interactions`，不作为 `paused`。`expect.validation` 声明的字段校验允许同一字段同时出现其他提示文案；工具仍会验证声明的字段状态和目标文案，不会无条件忽略错误。未声明的校验、弹层和导航仍会暂停；`pause.classification` 区分 `recoverable_business_error` 与 `unexpected_runtime_error`，写请求未知时要求只读回查。
+
+```json
+{"actions":[{"click":"保存"}],"expect":{"validation":{"field":"订单金额阈值","state":"invalid","message":"请输入大于 0 且最多两位小数的金额"}}}
+{"actions":[{"click":"取消"}],"expect_dialog":{"title":"放弃未保存的修改?","action":"继续编辑"}}
+```
+
+`expect` 也可附着在单个动作末尾；顶层的 `expect` 应用于最后一步。预期断言失败仍纳入 `assertions`，并带有 `failure` 和当时的 `cursor`。
+
+`readback` 给出最近请求的紧凑记录，`status` 为 `verified`（有通过的 GET/HEAD 断言）、`observed`（看到了 GET 但没有断言）或 `pending`。`readback.suggestions` 会列出尚未 verified 的写请求及其可用的 GET `readback_request_id`、`suggested_expect` 和少量脱敏 `observed_fields`，便于直接补断言；`observed_fields` 只是候选，不会把写请求升级为 verified。`write_audit.writes` 分别统计 `successful/rejected/failed/unknown`；`write_audit.readbacks` 分别统计 `verified/pending/failed/observed`。只有通过的实际 GET 断言会建立写请求回读关联；普通 GET 或 HTTP 2xx 不会单独升级为 verified。写成功、写拒绝、业务错误或断言失败的计划末尾会自动保存一张与 cursor 一致的截图；页面在截图期间变化时不绑定。显式留证仍用 `save_evidence`。
+
+`run_suite` 用例可声明 `readback`（一个对象或最多 8 个）：每项是 GET/HEAD 响应条件，含 `path`/`path_exact`、可选 `status` 和 `json`/`schema`/`response_contains` 字段断言。用例动作和 cleanup 结束后，工具自动等待并匹配已捕获响应、生成 `automatic=true` 断言（id 为 `rb*`，带真实 `request_id`），通过后写请求才会在 `write_audit.readbacks` 中变为 verified。失败则用例暂停并标 `readback_failed`，不继续后续用例。期望字段仍需计划显式声明，不做跨接口的模糊推断。
 
 ### 连接恢复
 
@@ -456,7 +495,8 @@ MCP 首次接管遇到端点或页面暂未就绪时，间隔 200、500、1000 �
 `metrics` 保留 `calls`、`ms` 和 `bytes`。计数范围为当前 MCP 服务进程。`field_validation` 返回分组数、用例数、实际执行与通过数以及已核对恢复的组数。`vision.semantic` 统计语义裁剪次数。首帧后自动取图优先选择可见下拉、校验区域或顶层弹窗，定位不稳定时回退像素变化。图片附带 `source`、`reason` 和 `semantic_reason`。`vision.reasons` 和 `vision.semantic_reasons` 汇总首帧、整图请求、区域过大、动画、遮挡和无节省等原因。
 
 - `js.batch_pct` 是提交的 `batch` 中含 `js` 命令的批次百分比，`commands` 统计这些脚本中的 JS 命令行数，包括中途停止后未执行的行。
-- `plans` 统计有执行结果的 `execute_until`，含展开后步数分布 `lengths`、平均长度 `average_length`、完成步数 `completed_steps` 和暂停原因 `pause_reasons`。参数拒绝、客户端取消和整体超时只计入工具调用。
+- `plans` 统计有执行结果的 `execute_until`，含展开后步数分布 `lengths`、平均长度 `average_length`、完成步数 `completed_steps`、暂停原因 `pause_reasons` 和暂停分类 `pause_classes`。`assertions` 与 `expected_interactions` 统计显式断言和已命中的预期业务分支。参数拒绝、客户端取消和整体超时只计入工具调用。
+- `run_flows` 按整次 `run_flow` 统计动作数和阶段数，含 `single_action_pct` 与 `average_actions`；用于发现“只是换了工具名、仍在单动作调用”的退化。`plans` 继续按内部阶段计划统计，两者口径不同。
 - `timing.elapsed_ms` 是从首次调用到统计时的时间跨度。`busy_ms` 合并并发调用覆盖的时间，`idle_gap_ms` 是没有 MCP 调用在运行的间隔，可能包含模型推理、其他工具和人工等待。`tool_sum_ms` 是各工具耗时之和，并发时会重叠。
 - `attach_ms` 包含接管及重试，`attach_retries` 和 `recoveries` 分别统计重试和恢复次数。`cdp_ms` 统计接管后 CDP 命令往返累计耗时，按命令查看 `cdp_by_method_ms`。`action_ms` 和 `check_ms` 是已有结果的短计划内操作与检查耗时。这些指标彼此有重叠，不能直接相加。`cursor_resets` 统计重置次数。
 - `vision.unchanged` 记录跳过的重复帧，`return_pct` 是返回图片 Base64 字节占工具返回数据的比例。`vision` 统计 `live_frame` 和 `vision=auto` 返回的全图数、裁剪数及 Base64 字节数。`saved_base64_bytes` 是同批图片全图与实际返回大小的差额，不含本地画面流或落盘截图。
@@ -839,7 +879,9 @@ aitest clean --run-id 20261119-102543-purchase-orders-readonly --apply
 | 变量 | 作用 |
 |---|---|
 | `AITEST_HOME` | 浏览器 Profile、会话缓存和日志目录，默认 `~/.aitest`（Windows：`%USERPROFILE%\.aitest`）；不决定项目报告目录 |
-| `AITEST_PROJECT` | 可选的项目根目录。默认使用 MCP 进程当前工作目录。DSH stdio 运行在 `~/.dsh/profiles/*` 时，会自动回退到最近 DSH 会话保存的项目目录 |
+| `AITEST_PROJECT` | 显式项目根目录，优先于进程 cwd 和 DSH 会话缓存。未设置时默认使用 MCP 进程当前工作目录；DSH stdio 运行在 `~/.dsh/profiles/*` 时先读 `DSH_SESSION_ID` 的精确会话项目 |
+| `DSH_HOME` | DSH 状态根目录，决定会话项目缓存位置；默认 `~/.dsh`。测试必须显式设置或隔离 |
+| `DSH_SESSION_ID` | DSH 宿主提供的会话 ID，用于精确选择当前会话的项目记录；没有有效记录时才会回退最近会话 |
 | `AITEST_PROFILE` | 有头 Chrome 的持久目录，默认 `<AITEST_HOME>/chrome-profile` |
 | `AITEST_HEADLESS_PROFILE` | 无头 Chrome 的持久目录，默认 `<AITEST_HOME>/chrome-profile-headless`。所有站点共用 |
 | `AITEST_ENDPOINT` | 固定 CDP 端点，命令行 `--endpoint` 优先 |
@@ -930,7 +972,7 @@ aitest blackbox-run "$HOME/aitest-acceptance" --check
 aitest blackbox-run "$HOME/aitest-acceptance" --task '复测 https://example.com/#/orders 并报告未测项'
 ```
 
-DSH Desktop 使用 `args: ["mcp-serve"]` 即可。DSH 的 stdio 子进程通常运行在 `~/.dsh/profiles/*`，aitest 会自动读取最近 DSH 会话保存的项目目录并写入该项目的 `.aitest/blackbox`。多个 DSH 项目同时活跃且无法唯一判断时会保守回退到 MCP 进程目录。需要强制指定时，可设置一次 `AITEST_PROJECT=/绝对路径/项目`，或使用 `--blackbox-root /绝对路径/工作区`。在聊天中说“帮我黑盒测试 https://example.com/#/orders”。DSH 使用 `browser_open {"url":"https://example.com/#/orders"}` 打开页面，返回首屏状态、实际来源、`write_guard`、`run_id` 和匹配的 `case_ids`。
+DSH Desktop 使用 `args: ["mcp-serve"]` 即可。DSH 的 stdio 子进程在 `~/.dsh/profiles/*` 时先按宿主传入的 `DSH_SESSION_ID` 读取精确项目记录，再以最近会话作兼容回退；`DSH_HOME` 决定读取哪个缓存根。**由于 MCP 进程可能在当前会话创建前预热，默认工作区会在首次实际工具调用时重新解析一次**，首个选站/检查调用拿到新会话记录后切换到项目 `.aitest/blackbox`。仅当多个项目在 1 秒内同时更新、无法唯一判断时才回退并设置 `ambiguous=true`；60 秒内其他项目也有更新时继续选择最近项目，但附 `warning` 提示可用 `AITEST_PROJECT` 固定。需要强制指定时，可设置一次 `AITEST_PROJECT=/绝对路径/项目`，或使用 `--blackbox-root /绝对路径/工作区`。在聊天中说“帮我黑盒测试 https://example.com/#/orders”。DSH 使用 `browser_open {"url":"https://example.com/#/orders"}` 打开页面，返回首屏状态、实际来源、`write_guard`、`run_id` 和匹配的 `case_ids`。
 
 - 报告路径由 MCP 工作区决定。已有 `~/.aitest/blackbox` 不会自动搬迁，新测试从项目目录启动后会写入项目目录。尚未选站时 `browser_status` 返回 `next=browser_open`，浏览器还未启动。只接受任务中用户指定的 HTTP(S) 地址。MCP 本身无法验证地址是否来自用户，请只对可信客户端启用动态模式。
 - 同一显示模式下复用 Chrome。协议、主机或端口变化时切换测试标签页，保存原站报告，为新站重新加载验收计划。浏览器正常跟随重定向，若最终来源改变，自动操作会暂停以便核对站点。切回原站不会重置同一 MCP 进程中已执行的用例。
@@ -953,7 +995,7 @@ dsh --profile headless --patch "$PWD/dsh-blackbox.yml" --permission-mode read-on
 
 macOS 若未将 `dsh` 加入 PATH，可将上面命令中的 `dsh` 换成 `"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh"`。普通桌面会话不会自动套用此配置。
 
-- 把授权材料放进 `requirements`、`contracts`、`knowledge`、`scenarios` 或 `regression`。`blackbox_files` 支持列举、分页读取直接子目录内的 Markdown、纯文本、JSON 或 YAML。在 `reports` 和 `evidence` 下只允许新建 Markdown 或 JSON，不能覆盖已有文件。
+- 把授权材料放进 `requirements`、`contracts`、`knowledge`、`scenarios` 或 `regression`。`blackbox_files` 必须显式传 `action`（`list/read/write`），支持列举、分页读取直接子目录内的 Markdown、纯文本、JSON 或 YAML；`read` 需 `path`，`write` 需 `path` 和 `content`，`offset` 超过文件长度会报错。未知参数由服务端返回明确错误（不会暴露 Python 异常）。在 `reports` 和 `evidence` 下只允许新建 Markdown 或 JSON，不能覆盖已有文件。
 - `--blackbox-root` 是可选的锁定配置。动态工作区不传 `--auto-start-url`。无头浏览器会保留有效的持久登录态。锁定模式限定工具清单，页面操作仍会真实提交。涉及外部跳转或无法核对身份时先停止。普通 `mcp-serve` 仍保留现有场景和调试功能。
 - `tool_help {}` 返回当前开放工具。`tool_help {"name":"network"}` 返回参数和示例。先用 `browser_status` 查看连接，再用 `browser_reconnect` 重新接管原目标。同源目标由 `browser_targets` 列出，获准切换时给 `browser_attach` 传 `target_id`。切换后重新观察页面，不重放之前的动作。
 - `network {"path":"/api/orders","view":"schema"}` 从已捕获的响应中读取字段路径和类型。数组以第一项为例，敏感分支停止展开，最多 100 个路径和 7 层。按返回的请求 ID 和路径核对标量，缺失字段不代表业务值为 null。
@@ -973,13 +1015,13 @@ macOS 若未将 `dsh` 加入 PATH，可将上面命令中的 `dsh` 换成 `"/App
 
 ### 黑盒验收与请求审计
 
-同一会话多次复测时，`aitest audit-dsh <会话文件> --turn 3` 仅统计第 3 轮，保留原始调用序号。`metrics`、`quality_report` 中的 `write_audit` 统计已接管页面可见的非 GET/HEAD/OPTIONS 请求，包含页面后台请求。`window` 是观察到该请求时的工具窗口，不能证明请求因果关系。`recent` 仅展示最近 30 条，不存请求体、URL 或响应内容。`needs_readback` 统计应核对业务结果的请求数量，回查后不会自动扣减。`test_data` 另行记录显式登记的测试数据。HTTP 2xx 不能单独证明数据已修改或已恢复。
+同一会话多次复测时，`aitest audit-dsh <会话文件> --turn 3` 仅统计第 3 轮，保留原始调用序号。`metrics`、`quality_report` 中的 `write_audit` 统计已接管页面可见的非 GET/HEAD/OPTIONS 请求，包含页面后台请求。`window` 是观察到该请求时的工具窗口，不能证明请求因果关系。`recent` 仅展示最近 30 条，不存请求体、URL 或响应内容。`writes` 按状态统计 `successful/rejected/failed/unknown`，`readbacks` 区分 `verified/pending/failed/observed`：只有 passed 的实际 GET/HEAD 断言且方法、路径兼容时才将写请求标为 verified，普通 GET 只算 observed；`needs_readback` 是尚未 verified 的写请求数。`test_data` 另行记录显式登记的测试数据。HTTP 2xx 不能单独证明数据已修改或已恢复。
 
 授权的历史 Markdown 可放在 `regression/`，支持 `D1`、`FT-1`、`BUG-01` 标题和表格。`acceptance.regression.missing` 列出尚未匹配预置 ID 的历史问题，这些问题会使验收结果标记为 `review`。`save_evidence {"case_id":"BUG-01"}` 将本轮 PNG 关联到对应测试点。查看小范围控件用 `live_frame {"selector":"#preview","scale":2}`，倍率 1–4，要求唯一且完整可见，超限或歧义时不回传整页。
 
 默认黑盒、锁定黑盒和普通测试都采用被动网络监听。`browser_status` 和 `quality_report` 返回 `network_policy=audit`、`write_guard=off`。`policy=strict` 限制工具能力。浏览器按站点自身规则发送请求，支持自定义接口、统一网关及跨端口部署。登录、查询、增删改和人工点击均无需配置路径清单。操作可能真实改变数据，请核对环境和账号。黑盒不缓存请求体，缓存 JSON 响应时会对识别到的敏感字段脱敏。
 
-日常测试直接用 `browser_open`、`execute_until`、`run_flow`，默认允许页面提交。显式 `allow_writes=false` 会对某些提交动作做预检，并在观察到意外请求后暂停后续步骤，无法阻止已经发出的请求。`write_audit` 按请求统计，不能推断实际新增了多少业务数据。
+日常测试直接用 `browser_open`、`run_suite`；单用例兼容用 `run_flow`，通用模式和直接调用仍兼容 `execute_until`。默认允许页面提交。显式 `allow_writes=false` 会对某些提交动作做预检，并在观察到意外请求后暂停后续步骤，无法阻止已经发出的请求。`write_audit` 按请求统计，不能推断实际新增了多少业务数据。
 
 如需可复用的验收计划，可准备 `acceptance.yaml`，对应需求放在 `requirements/` 或 `contracts/`。动态工作区还可放置 `plans/*.yaml`，按 `origin` 选取，每个来源一份。`writes`、`authorized` 和 `cleanup` 都可省略。显式 `authorized: false` 仍会禁止执行该计划。提供 `writes` 时，事后核对方法、完整 URL 和次数，缺少或多出请求会标记 `write_mismatch`。未声明 `writes` 且没有回查时，`residual: null` 表示无法仅凭请求判断是否有数据残留。已发送的请求不会自动重放。若配置了 `cleanup`，观察到测试请求后按计划执行，声明了 `writes` 时至少需要命中一项。以下为示例。
 
@@ -1010,11 +1052,11 @@ cases:
 
 1. `quality_report {}` 列出预置用例，`blackbox_files` 按返回的 `next` 顺序读完 `source`。读取记录证明工具返回过文本，无法证明模型理解了内容。
 2. `acceptance_run {"case_id":"change-title"}` 对同一用例在当前进程只执行一次。测试、恢复分别限时 90 秒。请求核对与页面断言分别记录，恢复结果应结合回查确认。
-3. `quality_report` 和正常退出会写入 `reports/acceptance-*.json`。覆盖率以预置用例为准，自由测试可查看 `write_audit`。`writes_dispatched` 是计划阶段观测到的请求数。完整视口留证用 `save_evidence`，观察时用 `live_frame`。
+3. `quality_report` 和正常退出会写入 `reports/acceptance-*.json`。覆盖率以预置用例为准，自由测试可查看 `write_audit`。`writes_dispatched` 为兼容保留，范围仅是预置计划的 `planned_writes_dispatched`；同时给出 `exploration_writes_dispatched`、`write_audit_total`、`readbacks_verified` 和 `writes_dispatched_scope`，不要再把旧字段当作全部自由探索写请求。`mode=exploration` 时顶层状态为 `exploration_review`，`planned_cases=0`、`coverage_pct=null`，并单列 `exploration_runs/observed/verified/paused`；有预置计划时才是 `mode=acceptance`。完整视口留证用 `save_evidence`，观察时用 `live_frame`。
 
 ### 自由探索与自主回查
 
-黑盒模式下，`run_flow`、`execute_until`、`field_validation` 可带 `case_id`，省略时自动编号。`quality_report.acceptance.exploration` 统计自由执行记录，返回最近 10 条、需复核的编号和截图引用。完整记录随 `quality_report` 或正常退出写入验收 JSON。多次执行同一编号保留各次结果。预置用例的 `coverage_pct` 单独计算，没有计划时保持 `null`。
+黑盒模式下，`run_suite` 的每个用例用 `id`（可再加顶层 `case_id` 前缀）标识，`run_flow` 可带 `case_id`，`field_validation_batch` 的每组字段生成独立记录；隐藏的旧工具直接调用仍兼容。`quality_report.acceptance.exploration` 统计自由执行记录，返回断言和 `evidence_details`（含 `case_id`、`assertion_id`、`cursor`、`request_ids`、截图原因）。完整记录随 `quality_report`、`save_evidence` 或正常退出写入验收 JSON；保存截图不会清空已写入的 `metrics` 和 `write_audit`。多次执行同一编号保留各次结果。预置用例的 `coverage_pct` 单独计算，没有计划时保持 `null`。
 
 | `verification` | 依据 |
 |---|---|
@@ -1023,7 +1065,7 @@ cases:
 | `paused` | 计划遇到异常或断言失败，查看 `readback.recovery` |
 | `review` | 字段校验没有全部通过或原值恢复待核对 |
 
-`readback` 自动汇总最近 10 笔请求的编号、方法、状态和完成情况。用 `network` 传唯一的 `request_id` 和 `fields` 可进一步读取已有响应。若执行前后都有唯一主表，则比较可见表格的前 50 行，返回行数及发生变化的行列位置，编号从 1 开始。位置改变也可能来自排序或筛选，请按业务键回查确认。暂停时结合 `recovery` 给出的阶段位置、候选控件和写请求，只继续尚未完成的动作。
+`readback` 自动汇总最近 10 笔请求的编号、方法、路径、状态、`outcome` 和完成情况，`status` 区分 verified/observed/pending。用 `network` 传唯一的 `request_id` 和 `fields` 可进一步读取已有响应。若执行前后都有唯一主表，则比较可见表格的前 50 行，返回行数、是否变化及发生变化的行列位置，编号从 1 开始。位置改变也可能来自排序或筛选，请按业务键回查确认。暂停时结合 `pause`、`recovery` 给出的阶段位置、候选控件和写请求，只继续尚未完成的动作。显式 `expect`/`check` 的结果进入 `assertions` 并带实际值、cursor、请求和证据引用；没有工具断言的完成动作只算 observed。
 
 权限树用 `query_ui {"include":["tree"]}` 查看完整路径，按返回的 `path` 设置勾选。`mixed` 只用于断言。拖拽使用真实鼠标事件，`table.order` 校验唯一单元格文本所在行的相对顺序。两端须可同时定位。示例按实际界面替换目标。
 
@@ -1160,8 +1202,13 @@ aitest mcp-serve          # stdio，行分隔 JSON-RPC
 | `live_state` | 读取连接内状态或事件增量，可控制画面流 |
 | `query_ui` | 按区域、类别和名称查询控件与校验，按需读取字段值 |
 | `live_frame` | 按需读取最新 JPEG 或变化区域 |
-| `execute_until` | 在本地连续执行动作，出现计划外状态立即暂停 |
-| `field_validation` | 连续验证单字段的即时校验，恢复并回读原值 |
+| `run_suite` | 黑盒默认入口；一次提交 2–24 个业务用例并连续执行 |
+| `run_flow` | 单用例兼容入口（黑盒清单隐藏）；多阶段执行，必须包含验证条件 |
+| `execute_until` | 通用/隐藏兼容入口；单步动作，出现计划外状态立即暂停 |
+| `replay_suite` | 直接回放 `saved_suite`，无需重新规划 |
+| `field_validation_batch` | 一次验证 2–8 个字段的即时校验，恢复并回读原值 |
+| `field_validation` | 单字段兼容入口（黑盒清单隐藏） |
+| `page_inventory` | 一次盘点当前页或批量切换指定页签，恢复原页签 |
 | `regression_check` | 复查历史失败、计划遗漏及手写报告中的缺陷 |
 | `plan_tests` | 传最近的 `snapshot_id` 只生成候选点，或用 `path` / `plan` 预检计划 |
 | `execute_plan` | 一次调用执行已确认的步骤，输出独立报告目录 |
@@ -1170,7 +1217,7 @@ aitest mcp-serve          # stdio，行分隔 JSON-RPC
 | `coverage` / `metrics` | 查询最近计划覆盖、服务端调用次数、字节数和耗时 |
 | `layout` | 检查视口内的遮挡和截断风险 |
 
-默认黑盒先用 `browser_open` 传用户提供的地址，已接管后用 `live_state {}` 获取页面状态。用 `execute_until` 进行连续交互，遇到同名按钮可用 `{"click":{"text":"查看","row":"唯一行文本"}}` 限定目标。需要进一步判断时读取事件增量。用 `metrics` 的 `calls` 查看当前服务进程中各工具的调用次数。
+默认黑盒先用 `browser_open` 传用户提供的地址，已接管后用 `live_state {}` 获取页面状态。用 `run_suite` 一次提交并执行一组业务用例；同一用例内合并连续动作和最终断言。遇到同名按钮可用 `{"click":{"text":"查看","row":"唯一行文本"}}` 限定目标。需要进一步判断时读取事件增量。用 `metrics` 的 `calls`、`run_flows` 和 `suites` 查看当前服务进程中调用次数、流程动作数和批处理情况。
 
 普通模式接管浏览器时可用 `--endpoint` / `--match` 和 `AITEST_ENDPOINT`。
 MCP 的 `batch` 默认有 45 秒总预算，可用 `timeout_seconds` 设为 1–150 秒。超时会返回停在哪一行和最近的输出。`wait 0.5` 表示等待 0.5 秒；单位是秒，单次上限 60 秒，超过会直接拒绝（要等更久用 YAML 的 `wait_for`）。等待页面状态优先用 `expect`，稳定流程用 YAML 的 `wait_for`。

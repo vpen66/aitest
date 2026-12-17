@@ -38,7 +38,9 @@ class LiveTest(unittest.IsolatedAsyncioTestCase):
         for _ in range(257):
             eng.live.emit('notice')
         self.assertTrue((await read(delta=True))['reset'])
-        self.assertIn('state', await read())
+        self.assertNotIn('state', await read())
+        self.assertFalse((await read())['changed'])
+        self.assertIn('state', await read(full=True))
 
     async def test_query_ui_arguments_and_sections(self):
         eng = Engine('', {})

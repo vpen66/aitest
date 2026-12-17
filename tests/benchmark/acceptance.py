@@ -110,9 +110,9 @@ def run():
             assert server.value=='original'
             assert server.writes == ['new','original','duplicate']
             for _ in range(8):
-                if not call('live_state')['state']['errors']:
+                if not call('live_state',full=True)['state']['errors']:
                     break
-                call('live_state',wait_ms=100)
+                call('live_state',full=True,wait_ms=100)
             assert call('live_frame',selector='#edit',scale=3)['scale']==3
             assert call('live_frame',selector='button')['reason']=='choose_element'
             edited = call('acceptance_run',case_id='BUG-01')

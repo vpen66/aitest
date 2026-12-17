@@ -114,7 +114,8 @@ class ControlsTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_preflight_and_pause(self):
         eng = browser()
-        step = {'name':'open','actions':[{'click':'查看'}]}
+        eng.state = AsyncMock(return_value={'route':'/'})
+        step = {'name':'open','actions':[{'click':'查看','expect':{'route':'/'}}]}
         with self.assertRaises(ValueError):
             await run_flow(eng,[step,{'name':'invalid','actions':[{'js':'1'}]}])
         eng.click.assert_not_awaited()

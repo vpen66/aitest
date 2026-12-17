@@ -64,6 +64,9 @@ class QualitySession:
         self.counts, self.ms, self.sizes = Counter(), Counter(), Counter()
         self.js_batches = self.js_commands = 0
         self.lengths, self.pauses = Counter(), Counter()
+        self.pause_classes, self.assertions = Counter(), Counter()
+        self.flow_lengths, self.flow_stages = Counter(), Counter()
+        self.expected_interactions = 0
         self.completed_steps = self.completed_plans = 0
         self.images = Counter(full=0, cropped=0, semantic=0, unchanged=0, base64_bytes=0, full_base64_bytes=0)
         self.frame_reasons, self.region_reasons, self.outcomes = Counter(), Counter(), Counter()
@@ -108,6 +111,35 @@ class QualitySession:
             self.pauses[result['reason']] += 1
         else:
             self.completed_plans += 1
+        if result.get('pause'):
+            self.pause_classes[result['pause'].get('classification', 'unexpected_runtime_error')] += 1
+        for assertion in result.get('assertions', []):
+            self.assertions['total'] += 1
+            if assertion.get('ok') is True:
+                self.assertions['passed'] += 1
+            elif assertion.get('ok') is False:
+                self.assertions['failed'] += 1
+            elif assertion.get('status') == 'blocked':
+                self.assertions['blocked'] += 1
+            else:
+                self.assertions['not_evaluated'] += 1
+        self.expected_interactions += result.get('expected_interactions', 0)
+
+    def flow_result(self, result):
+        self.flow_lengths[result.get('actions_total', 0)] += 1
+        self.flow_stages[len(result.get('stages') or [])] += 1
+
+    def assertion_result(self, assertions):
+        for assertion in assertions or []:
+            self.assertions['total'] += 1
+            if assertion.get('ok') is True:
+                self.assertions['passed'] += 1
+            elif assertion.get('ok') is False:
+                self.assertions['failed'] += 1
+            elif assertion.get('status') == 'blocked':
+                self.assertions['blocked'] += 1
+            else:
+                self.assertions['not_evaluated'] += 1
 
     def image(self, data, cropped, original):
         self.images['cropped' if cropped else 'full'] += 1
@@ -116,6 +148,9 @@ class QualitySession:
 
     def field_result(self, result):
         self.outcomes.update(r['classification'] for r in result['cases'])
+        for case in result['cases']:
+            self.assertions['total'] += 1
+            self.assertions['passed' if case.get('ok') else 'failed'] += 1
         self.fields.update(groups=1, total=result['total'], executed=len(result['cases']),
                            passed=result['passed'], restored=int(result['restore']=='verified'))
 
@@ -125,6 +160,8 @@ class QualitySession:
         batches = self.counts['batch']
         plans = sum(self.lengths.values())
         steps = sum(n * count for n, count in self.lengths.items())
+        flows = sum(self.flow_lengths.values())
+        flow_steps = sum(n * count for n, count in self.flow_lengths.items())
         return {
             'calls': dict(self.counts), 'ms': dict(self.ms), 'bytes': dict(self.sizes),
             'timing': {'elapsed_ms': round(elapsed * 1000), 'idle_gap_ms': round(self.idle_seconds * 1000),
@@ -143,7 +180,13 @@ class QualitySession:
                       'completed_pct': round(100*self.completed_plans/plans,2) if plans else 0,
                       'average_length': round(steps / plans, 2) if plans else 0,
                       'completed': self.completed_plans, 'completed_steps': self.completed_steps,
-                      'pause_reasons': dict(self.pauses)},
+                      'pause_reasons': dict(self.pauses), 'pause_classes': dict(self.pause_classes)},
+            'assertions': dict(self.assertions),
+            'expected_interactions': self.expected_interactions,
+            'run_flows': {'count':flows, 'lengths':dict(self.flow_lengths),
+                          'stage_counts':dict(self.flow_stages),
+                          'single_action_pct':round(100*self.flow_lengths[1]/flows,2) if flows else 0,
+                          'average_actions':round(flow_steps/flows,2) if flows else 0},
             'vision': {**self.images, 'reasons':dict(self.frame_reasons), 'semantic_reasons':dict(self.region_reasons),
                        'saved_base64_bytes': self.images['full_base64_bytes'] - self.images['base64_bytes'],
                        'return_pct': round(100 * self.images['base64_bytes'] / max(sum(self.sizes.values()), 1), 2)},

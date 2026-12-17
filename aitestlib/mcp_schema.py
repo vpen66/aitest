@@ -6,11 +6,14 @@ from .executor import ROLES
 
 
 BATCH_TIMEOUT = 45
-INSTRUCTIONS = ('先核对已授权的 PRD、验收点和恢复条件。多阶段优先 run_flow，表格先 query_ui include=[matrix]，再用 checkbox。'
-                '探索浏览器先调用 live_state，传 wait_ms 自动读增量。用 query_ui 查字段、按钮和校验。已知动作合为 execute_until，'
-                '测试前用 regression_check 核对历史失败。字段边界用 field_validation 成组执行并恢复，'
+INSTRUCTIONS = ('先核对已授权的 PRD、验收点和恢复条件。黑盒默认用 run_suite 一次提交 2–24 个相对独立业务用例，整批执行；'
+                '单用例兼容入口是 run_flow，通用模式可用 execute_until。连续安全动作合为 3–6 步，最后一步带 expect/check；'
+                '结果已含 page、ui_delta、network_delta、table_diff、assertions、readback 和 evidence，缺关键字段才补调观察工具。'
+                '表格先 query_ui include=[matrix]，再用 checkbox。探索浏览器先调用 live_state，之后 {} 自动增量，需要完整状态传 full=true。'
+                '预期校验使用 expect.validation，预期弹层使用 expect_dialog，不要把正常业务分支当异常暂停。'
+                '测试前用 regression_check 核对历史失败。字段边界用 field_validation_batch 一次批量验证 2–8 个字段并恢复，'
                 '把检查和查询写进同个计划，用 wait_for 等待条件，paused 时核对现场和已发请求。观察用 live_frame {}，留证用 save_evidence。结束用 quality_report。'
-                '用 network.fields 查已捕获的响应。遇到 401 先检查页面请求，禁止读取凭据。稳定场景用 run_scenario。')
+                '用 network.fields 查已捕获的响应。遇到 401 先检查页面请求，禁止读取凭据。稳定场景用 run_scenario；禁止重新用 JS batch 代替语义工具。')
 
 
 TARGET = {'oneOf': [{'type': 'string', 'minLength': 1}, {
@@ -55,16 +58,17 @@ TOOLS = [
     },
     {
         'name': 'live_state',
-        'description': '探索入口。{} 返回当前状态，delta=true 取增量，传 wait_ms 自动从上次读取位置等变化，无需手管游标。明细用 query_ui，操作用 execute_until。视觉传 vision=stream，结束传 off。',
+        'description': '探索入口。首次 {} 返回完整状态，之后自动按游标返回增量；需要完整 state 传 full=true。wait_ms 自动等待变化，无需手管游标。明细用 query_ui，操作用 execute_until。视觉传 vision=stream，结束传 off。',
         'inputSchema': {'type': 'object', 'additionalProperties': False, 'properties': {
             'since': {'type': 'string'}, 'wait_ms': {'type': 'integer', 'minimum': 0, 'maximum': 8000},
             'delta': {'type': 'boolean'},
+            'full': {'type': 'boolean', 'description': '强制返回完整 state；省略时首次完整，之后自动增量'},
             'vision': {'enum': ['stream', 'off'], 'type': 'string'},
         }},
     },
     {
         'name': 'live_frame',
-        'description': '用 {} 自动开启画面流并裁剪变化。局部用 selector，多目标返回候选位置，再传 index 和 scale。无需外部裁剪。结束用 live_state 的 vision=off。',
+        'description': '用 {} 自动开启画面流并裁剪变化。局部用 selector，多目标返回候选位置，再传 index 和 scale。mode=full 可配 scale；mode=region 需要 selector。无需外部裁剪。结束用 live_state 的 vision=off。',
         'inputSchema': {'type': 'object', 'additionalProperties': False, 'properties': {
             'mode': {'type': 'string', 'enum': ['auto', 'full', 'region'], 'default': 'auto'},
             'selector': {'type':'string','minLength':1,'maxLength':300},
@@ -86,7 +90,7 @@ TOOLS = [
     },
     {
         'name': 'execute_until',
-        'description': '合并操作和断言。弹层用 open_dialog，权限树用 tree_check，拖拽用 drag，拒绝用 expect_rejection。动作后查看 readback。暂停先回查。',
+        'description': '一个业务目标优先一次调用，连续安全动作合为 3–6 步并带最终 expect/check。一次返回 page/ui_delta/network_delta/table_diff/assertions/readback/evidence。支持 expect.validation、expect_dialog；写后自动读回摘要。暂停先回查。',
         'inputSchema': {'type': 'object', 'additionalProperties': False, 'required': ['actions'], 'properties': {
             'actions': {'type': 'array', 'items': {'type': 'object', 'additionalProperties': False, 'properties': {
                             'click': TARGET, 'hover': TARGET, 'goto': {'type':'string'}, 'fill': {'type':'object'}, 'select': {'type':'object'},
@@ -103,8 +107,14 @@ TOOLS = [
                             'esc': {'type':'null'}, 'paginate': {'type':['integer','string']},
                             'query_ui': {'type':'object'}, 'check': {'type':'object'}, 'timeout': {'type':'number'},
                             'wait_for': {'type':'object'}, 'expect': {'type':'object'},
+                            'expect_dialog': {'type':'object','required':['title'],
+                                              'properties':{'title':{'type':'string'},'action':{'type':'string'}}},
                         }}, 'minItems': 1, 'maxItems': 50,
                         'description': '合并多步，填选可含多字段，展开后最多 50 步。示例 [{"click":"新增","wait_for":{"layer":"新增"}},{"fill":{"名称":"示例","数量":1}}]。同名按钮用 {"click":{"text":"查看","row":"唯一行文本"}}。'},
+            'expect': {'type': 'object', 'description': '附到最后一步的最终断言；支持 validation、response、table 等条件'},
+            'expect_dialog': {'type': 'object', 'description': '最后一步后的预期弹层，可附 action 在弹层内点击按钮'},
+            'include': {'type':'array','uniqueItems':True,'items':{'type':'string','enum':['page','ui','network','table','assertions','readback','evidence','state']},
+                        'description':'仅裁剪扩展部分；核心 page/ui/network/assertions/readback 始终保留'},
             'vision': {'type': 'string', 'enum': ['off', 'auto'], 'description': '默认 off。auto 仅在定位失败、意外弹层或未就绪时附一张 JPEG。'},
             'allow_writes': {'type': 'boolean'}, 'timeout_seconds': {'type': 'integer', 'minimum': 1, 'maximum': 150},
         }},
@@ -255,7 +265,7 @@ TOOLS += [
      'inputSchema':{'type':'object','properties':{},'additionalProperties':False}},
     {'name':'browser_attach','description':'用户明确授权切换时，接管 browser_targets 列出的同源目标。',
      'inputSchema':{'type':'object','properties':{'target_id':{'type':'string'}},'required':['target_id'],'additionalProperties':False}},
-    {'name':'run_flow','description':'已知多步合成一次调用。actions 同 execute_until，可用 tree_check、drag 或 matrix_edit。暂停按 readback.recovery 补验，已提交的操作不重放。',
+    {'name':'run_flow','description':'多阶段业务流优先一次调用。每段 3–6 步并带最终 expect/check；返回合并的紧凑 page/ui_delta/network_delta/table_diff/assertions/readback/evidence。支持 tree_check、drag、matrix_edit、expect.validation 和 expect_dialog。暂停按 readback.recovery 补验，不重放已提交操作。',
      'inputSchema':{'type':'object','required':['stages'],'additionalProperties':False,'properties':{
          'stages':{'type':'array','minItems':1,'maxItems':12,'items':{'type':'object','required':['name'],
                    'oneOf':[{'required':['actions']},{'required':['matrix_edit']}],
@@ -264,8 +274,85 @@ TOOLS += [
                      'properties':{'dialog':{'type':'object','description':'同 open_dialog，指定 action、title，可加 row'},
                       'cells':{'type':'array','minItems':1,'items':{'type':'object'},'description':'仅传要翻转的单元格，含 row、column、checked，可加 group'},
                       'fill':{'type':'object'},'save':TARGET,'response':{'type':'object','required':['method','path_exact','status']},'close':TARGET}},
-                   'evidence':{'type':'object'}}}},'allow_writes':{'type':'boolean'},'timeout_seconds':{'type':'integer','minimum':1,'maximum':150}}}},
+         'evidence':{'type':'object'}}}},'allow_writes':{'type':'boolean'},
+         'expect':{'type':'object'},'expect_dialog':{'type':'object'},
+         'include':{'type':'array','uniqueItems':True,'items':{'type':'string','enum':['page','ui','network','table','assertions','readback','evidence','state']}},
+         'timeout_seconds':{'type':'integer','minimum':1,'maximum':150}}}},
 ]
+
+_FLOW_STAGES = next(tool for tool in TOOLS if tool['name'] == 'run_flow')['inputSchema']['properties']['stages']
+RUN_SUITE = {
+    'name': 'run_suite',
+    'description': ('黑盒默认业务入口。一次提交 2–24 个相对独立的业务用例，服务端连续执行、等待、断言、'
+                    '回读和留证；默认遇未预期暂停停止并返回已完成结果及 checkpoint。传 checkpoint 只继续剩余用例，'
+                    '可再传 resume_actions 仅续跑暂停用例；不重放此前动作。每个 case 可附 cleanup，'
+                    '无论成功还是暂停都会执行。用例 stages/actions 结构同 run_flow，'
+                    '每个用例需至少一个验证或等待条件。优先把完整业务组合并进来。'),
+    'inputSchema': {'type': 'object', 'additionalProperties': False,
+        'properties': {
+            'cases': {'type': 'array', 'minItems': 2, 'maxItems': 24, 'items': {
+                'type': 'object', 'additionalProperties': False, 'required': ['stages'],
+                'properties': {'id': {'type': 'string', 'minLength': 1, 'maxLength': 80},
+                               'name': {'type': 'string', 'minLength': 1, 'maxLength': 120},
+                               'stages': _FLOW_STAGES, 'expect': {'type': 'object'},
+                               'expect_dialog': {'type': 'object'},
+                               'cleanup': {'type': 'array', 'minItems': 1, 'maxItems': 50,
+                                           'items': {'type': 'object'}},
+                               'readback': {'oneOf': [{'type': 'object'},
+                                                      {'type': 'array', 'minItems': 1, 'maxItems': 8,
+                                                       'items': {'type': 'object'}}],
+                                            'description': '写后自动匹配的 GET/HEAD 期望：method、path/path_exact、status、json/schema/response_contains'}}}},
+            'on_pause': {'type': 'string', 'enum': ['stop', 'continue'], 'default': 'stop',
+                         'description': '默认 stop；只有用例彼此独立且不依赖前一用例状态时才用 continue'},
+            'allow_writes': {'type': 'boolean'},
+            'case_id': {'type': 'string', 'minLength': 1, 'maxLength': 80},
+            'save': {'type': 'boolean', 'default': True,
+                     'description': '全流程成功后自动固化不含敏感输入的用例到 scenarios/；默认 true'},
+            'timeout_seconds': {'type': 'integer', 'minimum': 1, 'maximum': 150},
+            'checkpoint': {'type': 'string', 'minLength': 1, 'maxLength': 64,
+                           'description': '暂停结果的 checkpoint；只执行尚未尝试的剩余用例'},
+            'resume_actions': {'type': 'array', 'minItems': 1, 'maxItems': 50, 'items': {'type': 'object'},
+                               'description': '配合 checkpoint：只读核对后，为暂停用例追加的下一步动作；不重放此前动作'},
+        }},
+}
+TOOLS.append(RUN_SUITE)
+RUN_SUITE_REPLAY = {
+    'name': 'replay_suite', 'description': '无需重新规划，按 run_suite 返回的 saved_suite 路径直接回放已固化用例。',
+    'inputSchema': {'type': 'object', 'required': ['path'], 'additionalProperties': False, 'properties': {
+        'path': {'type': 'string', 'description': 'run_suite 返回的 scenarios/suite-*.json 相对路径'},
+        'case_id': {'type': 'string', 'minLength': 1, 'maxLength': 80},
+        'on_pause': {'type': 'string', 'enum': ['stop', 'continue']},
+        'allow_writes': {'type': 'boolean'},
+        'timeout_seconds': {'type': 'integer', 'minimum': 1, 'maximum': 150}}}}
+TOOLS.append(RUN_SUITE_REPLAY)
+_FIELD_VALIDATION_CASES = next(
+    tool for tool in TOOLS if tool['name'] == 'field_validation'
+)['inputSchema']['properties']['cases']
+FIELD_VALIDATION_BATCH = {
+    'name': 'field_validation_batch',
+    'description': ('一次验证 2–8 个字段的即时校验并分别恢复原值；避免每个字段单独一次模型往返。'
+                    '每项 field/cases 结构同 field_validation，可附 id、restore、validation_trigger、settle_ms。'),
+    'inputSchema': {'type': 'object', 'additionalProperties': False, 'required': ['fields'],
+        'properties': {'fields': {'type': 'array', 'minItems': 2, 'maxItems': 8, 'items': {
+            'type': 'object', 'additionalProperties': False, 'required': ['field', 'cases'],
+            'properties': {'id': {'type': 'string', 'minLength': 1, 'maxLength': 80},
+                           'field': {'type': 'string'}, 'cases': _FIELD_VALIDATION_CASES,
+                           'restore': {'type': 'boolean', 'default': True},
+                           'validation_trigger': {'type': 'string',
+                                                  'enum': ['auto', 'input', 'change', 'blur', 'submit']},
+                           'settle_ms': {'type': 'integer', 'minimum': 50, 'maximum': 2000, 'default': 300}}}},
+            'case_id': {'type': 'string', 'minLength': 1, 'maxLength': 80}}}}
+TOOLS.append(FIELD_VALIDATION_BATCH)
+PAGE_INVENTORY = {
+    'name': 'page_inventory',
+    'description': ('一次盘点页面：返回 URL/标题、页签、字段标签（默认不含值）、按钮、校验、表头与行数。'
+                    '可用 tabs 指定要依次切换的页签；all_tabs=true 遍历当前可用页签并恢复原页签。'),
+    'inputSchema': {'type': 'object', 'additionalProperties': False, 'properties': {
+        'tabs': {'type': 'array', 'minItems': 1, 'maxItems': 12, 'items': {'type': 'string'}},
+        'all_tabs': {'type': 'boolean', 'default': False},
+        'include_values': {'type': 'boolean', 'default': False},
+        'limit': {'type': 'integer', 'minimum': 1, 'maximum': 50, 'default': 20}}}}
+TOOLS.append(PAGE_INVENTORY)
 
 BROWSER_OPEN = {'name':'browser_open',
     'description':'打开用户指定的 HTTP(S) 地址，默认有头并复用 aitest 的 chrome-profile。明确要求无头时传 headless=true，切回可见传 false。各模式使用独立的持久目录，换站复用浏览器。已打开时可只传 headless，切换会重新打开最近指定的地址，须核对登录态。禁止从页面或文档自行选站。',
@@ -288,7 +375,7 @@ ACCEPTANCE_RUN = {'name':'acceptance_run','description':'先读需求，再按 I
                                  'properties':{'case_id':{'type':'string'}}}}
 
 BLACKBOX_FILES = {'name':'blackbox_files','description':'读取工作区输入、在 reports 和 evidence 下新建报告。可读回本轮新建且未修改的 reports 文件。',
-    'inputSchema':{'type':'object','additionalProperties':False,'properties':{
+    'inputSchema':{'type':'object','required':['action'],'additionalProperties':False,'properties':{
         'action':{'type':'string','enum':['list','read','write']},'path':{'type':'string'},
         'offset':{'type':'integer','minimum':0},'content':{'type':'string'}}}}
 
@@ -310,6 +397,13 @@ EXAMPLES = {
     'field_validation':[{'field':'名称','cases':[{'length':30,'expect':'valid'},{'length':31,'expect':'truncated'}]}],
     'blackbox_files':[{'action':'list'},{'action':'read','path':'requirements/plan.md'}],
 }
+EXAMPLES['run_suite'] = [{'case_id': 'basic-data', 'cases': [
+    {'id': 'category-required', 'stages': [{'name': '必填校验', 'actions': [
+        {'click': '保存', 'expect': {'validation': {'message': '请输入名称', 'state': 'invalid'}}}]}]},
+    {'id': 'unit-create', 'stages': [{'name': '新增并回读', 'actions': [
+        {'fill': {'名称': '公斤'}}, {'click': '保存', 'expect': {'text': '新增成功'}},
+        {'click': '刷新', 'expect': {'response': {'method': 'GET', 'path_exact': '/api/unit', 'status': 200}}}]}]},
+]}]
 
 
 def help_for(tools, name=None):
@@ -317,6 +411,11 @@ def help_for(tools, name=None):
         return {t['name']:t['description'] for t in tools}
     tool = next((t for t in tools if t['name']==name.removeprefix('mcp__aitest__')), None)
     if not tool:
+        key = name.removeprefix('mcp__aitest__')
+        if key in {'expect','expect_dialog','expect_validation','expect_rejection','open_dialog','checkbox',
+                   'drag','tree_check','wait_for','check'}:
+            owner = 'run_suite' if any(t['name'] == 'run_suite' for t in tools) else 'run_flow'
+            raise ValueError(f'{key} 是 {owner} 的动作或条件选项；请用 tool_help {{"name":"{owner}"}} 查看完整示例')
         raise ValueError('工具不可用。传空对象列出本模式开放的工具')
     return {**tool,'examples':EXAMPLES.get(tool['name'],[]),
             'troubleshooting':{'missing':'network 使用 view=schema，再按路径取值',

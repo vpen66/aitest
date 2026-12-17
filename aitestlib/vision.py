@@ -156,10 +156,14 @@ class Vision:
             raise ValueError('目标需要唯一、完整可见，放大后长边不超过 2048 像素')
         result = await engine.conn.call('Page.captureScreenshot', {'format':'jpeg','quality':90,
                                          'clip':{**clip,'scale':scale},'captureBeyondViewport':False},timeout=3)
-        self.last_region = {'source':'selector','reason':'focused','semantic_reason':'selected','clip':clip,'scale':scale}
+        self.last_region = {'source':'selector','crop_source':'selector','mode':'region',
+                            'reason':'focused','semantic_reason':'selected','clip':clip,'scale':scale,
+                            'original_size':[round(clip['width']),round(clip['height'])],
+                            'returned_size':[round(clip['width']*scale),round(clip['height']*scale)],
+                            'candidate_index':index,'bytes':len(result['data'])}
         return result['data']
 
-    async def read(self, crop=None, wait_ms=2000, mode=None, *, region=None):
+    async def read(self, crop=None, wait_ms=2000, mode=None, *, region=None, scale=1):
         if mode is not None:
             if crop is not None or mode not in ('auto', 'full', 'region'):
                 raise ValueError('mode 支持 auto、full、region，不能与旧参数 crop 同传')
@@ -168,6 +172,8 @@ class Vision:
             raise ValueError('crop 需要布尔值')
         if type(wait_ms) is not int or not 0 <= wait_ms <= 8000:
             raise ValueError('wait_ms 需要 0–8000 的整数')
+        if type(scale) is not int or not 1 <= scale <= 4:
+            raise ValueError('scale 需要 1–4 的整数')
         if not self.active:
             raise ValueError('请先用 live_state 的 vision=stream 开启画面流')
         available = self.available
@@ -201,25 +207,37 @@ class Vision:
         crop = crop and area < width * height
         reason = ('first_frame' if auto and self.last_seen is None else 'requested_full' if not auto and not crop
                   else 'cropped' if crop else 'change_too_large')
-        data = self.image(crop, box)
+        data = self.image(crop, box, scale=scale)
         if auto and crop and len(data) >= len(self.frame):
             data, crop = self.frame, False
             reason = 'no_byte_savings'
         self.last_seen = self.count
+        if not crop:
+            returned = [width * scale, height * scale]
+        else:
+            returned = [(box[2] - box[0]) * scale, (box[3] - box[1]) * scale]
         self.last_region = {'frame': self.count, 'size': [width, height],
-                            'source': source if crop else 'full', 'reason':reason, 'semantic_reason':region_reason,
+                            'source': source if crop else 'full',
+                            'crop_source': ('semantic_target' if source in ('popup', 'error', 'panel') else source) if crop else 'full',
+                            'mode': mode or 'auto', 'reason':reason, 'semantic_reason':region_reason,
+                            'original_size':[width, height], 'returned_size':returned, 'scale':scale,
+                            'candidate_index':None, 'bytes':len(data),
                             'box': list(box) if crop else [0, 0, width, height],
                             'layer': self.live.state.get('layer', ''), 'route': self.live.state.get('route', '')}
         self.unseen_box = None
         return data, crop, len(self.frame)
 
-    def image(self, crop=False, box=None):
+    def image(self, crop=False, box=None, scale=1):
         if not self.frame:
             raise ValueError('没有关键帧，请开启画面流并等待 visual_change')
-        if not crop:
+        if not crop and scale == 1:
             return self.frame
         from PIL import Image
         out = BytesIO()
         with Image.open(BytesIO(base64.b64decode(self.frame))) as image:
-            image.crop(box or self.box).save(out, format='JPEG', quality=80)
+            if crop:
+                image = image.crop(box or self.box)
+            if scale != 1:
+                image = image.resize((image.width * scale, image.height * scale))
+            image.save(out, format='JPEG', quality=80)
         return base64.b64encode(out.getvalue()).decode('ascii')

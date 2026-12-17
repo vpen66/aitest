@@ -143,6 +143,7 @@ class Engine(InputControls, SelectControls, Navigation):
 
     async def ensure(self, force: bool = False):
         if force:
+            self.live.epoch += 1
             await self.ev(PAGE_JS + "\n;" + WATCH)
             return
         ok = await self.ev("!!window.__ait")

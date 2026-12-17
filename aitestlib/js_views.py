@@ -412,14 +412,16 @@ VIEW_JS = r"""    /** 精确点选目标选项：就地滚动到可见位置再�
         else if (sel) v = T(sel);
         else if (inp) v = this.fieldInfo(inp).value;
         const err = it.querySelector('.ant-form-item-explain-error, .el-form-item__error');
+        const errorText = err ? T(err) : '';
         const info = inp ? this.fieldInfo(inp) : {};
         return {
           ...info,
+          invalid: !!errorText || info.invalid || it.matches('.ant-form-item-has-error,.is-error'),
           label: T(l).replace('*', '').trim(),
           value: v,
           required: it.matches('.is-required') || !!it.querySelector('.ant-form-item-required, .is-required')
               || !!inp?.required || inp?.getAttribute('aria-required') === 'true',
-          error: err ? T(err) : (info.error || ''),
+          error: errorText || info.error || '',
           placeholder: inp ? (inp.placeholder || '') : '',
           inputType: isSelect ? 'select' : (inp?.closest('.ant-input-number, .el-input-number') ? 'number'
             : (sw ? 'switch' : info.inputType))

@@ -17,9 +17,10 @@ STEPS = [
     ('browser_open', {}, 'audit'),
     ('live_state', {}, 'audit'),
     ('blackbox_files', {'action':'read', 'path':'requirements/check.md'}, 'local-contract'),
-    ('run_flow', {'stages':[{'name':'smoke', 'actions':[{'click':'Check'}, {'check':{'text':'verified'}}]}]}, 'completed'),
-    ('execute_until',{'actions':[{'tree_check':{'path':['All'],'checked':True}}]},'tree_mismatch'),
-    ('execute_until',{},'verified'),
+    ('run_suite', {'cases':[
+        {'id':'smoke','stages':[{'name':'smoke','actions':[{'click':'Check'}, {'check':{'text':'verified'}}]}]},
+        {'id':'tree','stages':[{'name':'tree','actions':[{'tree_check':{'path':['All'],'checked':True}}]}]}]},'tree_mismatch'),
+    ('run_suite',{},'verified'),
     ('blackbox_files', {'action':'write', 'path':'reports/result.md', 'content':'verified'}, 'saved'),
 ]
 
@@ -86,14 +87,17 @@ class LocalModel(BaseHTTPRequestHandler):
             self.emit('content_block_start',index=0,content_block={'type':'tool_use','id':f'call_{index}','name':name,'input':{}})
             if name=='mcp__aitest__browser_open':
                 args = {**args,'url':self.server.url}
-            if name=='mcp__aitest__execute_until' and not args:
+            if name=='mcp__aitest__run_suite' and not args:
                 paused = json.loads(last['content'][0]['text'])
-                nodes = paused['readback']['recovery']['ui']['tree']
+                nodes = paused['cases'][-1]['readback']['recovery']['ui']['tree']
                 assert len(nodes)==2 and not any(n['checked'] for n in nodes)
                 paths = {n['path'][0]:n['path'] for n in nodes}
-                args = {'actions':[{'tree_check':{'path':paths['Web'],'checked':True}},
-                    {'check':{'tree_check':{'path':paths['Mobile'],'checked':False}}},
-                    {'check':{'tree_check':{'path':paths['Web'],'checked':True}}}]}
+                args = {'cases':[
+                    {'id':'verify','stages':[{'name':'verify','actions':[
+                        {'tree_check':{'path':paths['Web'],'checked':True}},
+                        {'check':{'tree_check':{'path':paths['Mobile'],'checked':False}}},
+                        {'check':{'tree_check':{'path':paths['Web'],'checked':True}}}]}]},
+                    {'id':'final','stages':[{'name':'final','actions':[{'check':{'text':'verified'}}]}]}]}
             if args.get('standard_session'):
                 args = {**args,'standard_session':self.server.key}
             self.emit('content_block_delta',index=0,delta={'type':'input_json_delta','partial_json':json.dumps(args)})

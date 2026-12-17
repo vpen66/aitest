@@ -3,6 +3,7 @@ import asyncio
 import json
 
 from .acceptance import Acceptance, plan_catalog
+from .blackbox import Workspace
 from .mcp_policy import PolicyError
 from .mcp_schema import BROWSER_OPEN
 from .mcpsrv import Server, ToolFailure
@@ -33,6 +34,11 @@ class DynamicSession:
     async def call(self, name, args):
         if self.switching:
             raise ToolFailure('正在切换测试地址，请等待 browser_open 返回')
+        if self.current is self.idle and getattr(self.workspace, 'auto_resolve', False):
+            try:
+                self._refresh_workspace()
+            except (OSError, ValueError):
+                self.workspace.auto_resolve = False
         if name == 'browser_open':
             if self.active:
                 raise ToolFailure('还有操作未结束，未切换站点')
@@ -56,6 +62,7 @@ class DynamicSession:
             self.active -= 1
 
     async def open(self, url, headless=False):
+        self._refresh_workspace()
         bound = self.workspace.bind(url)
         previous = self.chrome.origin if self.chrome else None
         restart = previous != bound.origin or self.chrome.headless != headless
@@ -89,6 +96,7 @@ class DynamicSession:
                     raise ToolFailure('浏览器断开，请先 browser_reconnect 并核对身份')
                 await asyncio.wait_for(self.chrome.navigate(eng,url),25)
                 self.current.live_cursor = self.current.quality.snapshots.last = None
+                self.current.query_cache.clear()
             result = json.loads(await self.current.call('live_state',{}))
             if result['state'].get('origin') != bound.origin:
                 raise PolicyError('站点不匹配，已停止')
@@ -99,6 +107,22 @@ class DynamicSession:
             # 导航失败后不能让随后的操作落到上一次打开的站点。
             await self.close()
             raise
+
+    def _refresh_workspace(self):
+        """DSH 的 MCP 进程可能先于当前会话启动，首次选站时再解析一次工作区。"""
+        if not getattr(self.workspace, 'auto_resolve', False):
+            return
+        fresh = Workspace.default()
+        self.workspace.auto_resolve = False
+        if fresh.root != self.workspace.root:
+            self.workspace.__dict__.update(fresh.__dict__)
+            self.workspace.auto_resolve = False
+            self.plans = plan_catalog(self.workspace)
+        else:
+            self.workspace.source = fresh.source
+            self.workspace.session_file = fresh.session_file
+            self.workspace.ambiguous = fresh.ambiguous
+            self.workspace.warning = fresh.warning
 
     async def finish_site(self):
         current, self.current = self.current, self.idle

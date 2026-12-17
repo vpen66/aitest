@@ -29,7 +29,7 @@ WATCH = r"""(() => {
     return out;
   };
   const problem = e => e.matches('[aria-invalid=true]') ? label(e) : text(e);
-  let timer, previous = '', pending = [], dropped = false, edited = new Set();
+  let timer, previous = '', pending = [], dropped = false, edited = new Set(), revision = 0;
   const ids = new WeakMap();
   let nextId = 0;
   const layerId = el => {
@@ -44,6 +44,7 @@ WATCH = r"""(() => {
       || text(layer.querySelector('.ant-drawer-title,.ant-modal-title,.el-drawer__title,.el-dialog__title,[role=heading],h1,h2,h3')));
     return {
       origin: location.origin, route: (location.pathname + (location.hash.startsWith('#/') ? location.hash.split('?')[0] : '')).slice(0,256),
+      url: location.href.slice(0,512), title: (document.title || '').slice(0,200),
       layer: (title || '').slice(0,100), layer_open: !!layer, layer_stack: stack.map(layerId),
       busy: !!pick(document,'[aria-busy=true],.ant-spin-spinning,.el-loading-mask',1,()=>true).length,
       errors: pick(document,errors,4,problem), notices: pick(document,notices,4,text),
@@ -54,7 +55,7 @@ WATCH = r"""(() => {
   const flush = (sync = false) => {
     clearTimeout(timer); timer = null;
     const state = read(), key = JSON.stringify(state);
-    const payload = {signals:pending, dropped, edited:[...edited]};
+    const payload = {signals:pending, dropped, edited:[...edited], revision};
     edited.clear();
     if (sync || previous !== key) payload.state = state;
     previous = key; pending = []; dropped = false;
@@ -76,6 +77,7 @@ WATCH = r"""(() => {
   };
   const selector = errors + ',' + notices;
   const observer = new MutationObserver(records => {
+    revision += records.length;
     for (const r of records) {
       const el = r.target.nodeType === 1 ? r.target : r.target.parentElement;
       remember(el?.closest(selector));
@@ -108,6 +110,8 @@ class Live:
     def __init__(self):
         self.session = uuid4().hex[:12]
         self.seq = 0
+        self.revision = 0
+        self.epoch = 0
         self.history = deque(maxlen=256)
         self.state = {}
         self.changed = asyncio.Event()
@@ -145,6 +149,8 @@ class Live:
         data = json.loads(payload)
         if not isinstance(data, dict):
             return
+        if type(data.get('revision')) is int:
+            self.revision = max(self.revision, data['revision'])
         if data.get('dropped'):
             self.emit('overflow')
         if data.get('edited'):

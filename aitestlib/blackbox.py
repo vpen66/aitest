@@ -16,9 +16,11 @@ from .web_semantics import http_origin
 INPUTS = ('requirements', 'contracts', 'scenarios', 'knowledge', 'regression')
 OUTPUTS = ('reports', 'evidence')
 TOOLS = frozenset({'live_state','live_frame','query_ui','network','execute_until','field_validation',
-                   'find','table','options','layout','metrics','inspect_feature','tool_help','run_flow',
+                   'field_validation_batch','page_inventory','find','table','options','layout','metrics','inspect_feature','tool_help','run_flow','run_suite',
+                   'replay_suite',
                    'browser_status','browser_targets','browser_attach','browser_reconnect','blackbox_files',
                    'acceptance_run','quality_report','save_evidence'})
+HIDDEN_TOOLS = frozenset({'execute_until', 'run_flow', 'field_validation'})
 DISABLE = ('tool-bash','tool-pwsh','tool-jobs','tool-fs','tool-fs-search','tool-skill','tool-web',
            'tool-workflow','tool-agent-team','tool-subagent','tool-subagent-control','tool-subagent-fork',
            'tool-plugin-manager','tool-registry-ptc','upstream-skills','skill-filesystem')
@@ -99,7 +101,7 @@ def init_workspace(path, url=None, command=None, desktop_profile=None):
 
 class Workspace:
     @staticmethod
-    def _dsh_project_from_session_cache(project_cwd=None):
+    def _dsh_project_info(project_cwd=None):
         """Resolve the most recently active DSH session project when stdio cwd is a profile.
 
         DSH's stdio MCP client currently starts child processes from the profile
@@ -108,43 +110,77 @@ class Workspace:
         inspects DSH state or selects an unrelated project.
         """
         current = Path(project_cwd or os.getcwd()).expanduser().resolve()
+        info = {'project':current, 'source':'cwd', 'session_file':None,
+                'ambiguous':False, 'warning':None}
         dsh_home = Path(os.environ.get('DSH_HOME') or (Path.home() / '.dsh')).expanduser().resolve()
         profiles = dsh_home / 'profiles'
         try:
             current.relative_to(profiles)
         except ValueError:
-            return None
+            return info
 
         sessions = dsh_home / 'storages' / 'session_projcache' / 'sessions'
         if not sessions.is_dir():
-            return None
+            return info
 
-        candidates = []
-        for file in sessions.glob('*.json'):
+        def candidate(file):
             try:
                 metadata = json.loads(file.read_text(encoding='utf-8'))
                 identity = metadata.get('record', {}).get('identity', {})
-                candidate = identity.get('cwd')
-                if not isinstance(candidate, str) or not candidate:
-                    continue
-                project = Path(candidate).expanduser().resolve()
-                if not project.is_dir():
-                    continue
-                candidates.append((file.stat().st_mtime_ns, project))
+                cwd = identity.get('cwd')
+                if not isinstance(cwd, str) or not cwd:
+                    return None
+                project = Path(cwd).expanduser().resolve()
+                return project if project.is_dir() else None
             except (OSError, ValueError, json.JSONDecodeError, TypeError, AttributeError):
-                continue
+                return None
+
+        session_id = os.environ.get('DSH_SESSION_ID')
+        exact = None
+        if session_id:
+            name = session_id if session_id.endswith('.json') else session_id + '.json'
+            exact = sessions / name
+            if exact.is_file():
+                project = candidate(exact)
+                if project:
+                    return {**info, 'project':project, 'source':'dsh_session_cache',
+                            'session_file':str(exact)}
+                info['warning'] = 'DSH 当前会话记录没有有效项目目录，使用兼容回退'
+
+        candidates = []
+        for file in sessions.glob('*.json'):
+            project = candidate(file)
+            if project:
+                candidates.append((file.stat().st_mtime_ns, project, file))
 
         if not candidates:
-            return None
+            if info['warning'] is None and session_id and exact is not None and not exact.is_file():
+                info['warning'] = 'DSH 当前会话缓存不存在，使用兼容回退'
+            return info
         candidates.sort(key=lambda item: item[0], reverse=True)
-        newest_time, newest_project = candidates[0]
+        newest_time, newest_project, newest_file = candidates[0]
         # If two projects were updated at the same time, choosing one silently
         # could put evidence in the wrong repository. Keep the safe profile cwd
         # fallback in that rare multi-session case.
         if any(project != newest_project and newest_time - timestamp <= 1_000_000_000
-               for timestamp, project in candidates[1:]):
-            return None
-        return newest_project
+               for timestamp, project, _ in candidates[1:]):
+            return {**info, 'source':'profile_cwd_fallback', 'ambiguous':True,
+                    'warning':'多个 DSH 会话项目近期同时更新，无法唯一判断；使用兼容回退，请显式设置 AITEST_PROJECT'}
+        warning = info.get('warning')
+        if any(project != newest_project and newest_time - timestamp <= 60_000_000_000
+               for timestamp, project, _ in candidates[1:]):
+            warning = '使用最近更新的会话项目；其他项目也在 60 秒内更新，如需固定请设置 AITEST_PROJECT'
+        if session_id and exact is not None and not exact.is_file():
+            warning = 'DSH 当前会话缓存不存在，使用最近会话兼容回退'
+        elif not session_id and warning is None:
+            warning = '未提供 DSH_SESSION_ID，使用最近会话兼容回退'
+        return {**info, 'project':newest_project, 'source':'dsh_session_cache_latest',
+                'session_file':str(newest_file), 'warning':warning}
+
+    @staticmethod
+    def _dsh_project_from_session_cache(project_cwd=None):
+        """兼容旧调用：只返回解析出的项目目录。"""
+        return Workspace._dsh_project_info(project_cwd)['project']
 
     @classmethod
     def default(cls):
@@ -152,9 +188,11 @@ class Workspace:
         explicit_project = os.environ.get('AITEST_PROJECT')
         if explicit_project:
             project = Path(explicit_project).expanduser().resolve()
+            info = {'source':'project_override'}
         else:
             project = Path(os.getcwd()).expanduser().resolve()
-            project = cls._dsh_project_from_session_cache(project) or project
+            info = cls._dsh_project_info(project)
+            project = info['project']
         if not project.is_dir():
             raise ValueError(f'项目目录不存在：{project}')
         root = project / '.aitest' / 'blackbox'
@@ -175,6 +213,11 @@ class Workspace:
                     if not root.is_dir() or root.is_symlink():
                         raise
         workspace = cls(root)
+        workspace.source = info.get('source', 'cwd')
+        workspace.session_file = info.get('session_file')
+        workspace.ambiguous = info.get('ambiguous', False)
+        workspace.warning = info.get('warning')
+        workspace.auto_resolve = True
         if not workspace.dynamic:
             raise ValueError('默认目录已绑定固定站点，请显式传入 --blackbox-root')
         return workspace
@@ -182,6 +225,11 @@ class Workspace:
     def __init__(self, root):
         self.root = Path(root).resolve(strict=True)
         self.created_reports = {}
+        self.source = 'explicit'
+        self.session_file = None
+        self.ambiguous = False
+        self.warning = None
+        self.auto_resolve = False
         metadata = json.loads((self.root / '.aitest-blackbox.json').read_text(encoding='utf-8'))
         self.dynamic = isinstance(metadata,dict) and set(metadata)=={'dynamic'} and metadata['dynamic'] is True
         if self.dynamic:
@@ -218,6 +266,8 @@ class Workspace:
             if type(offset) is not int or offset < 0 or file.stat().st_size > 4_000_000:
                 raise ValueError('offset 需为非负整数，单个文件限 4 MB')
             text = file.read_text(encoding='utf-8')
+            if offset > len(text):
+                raise ValueError('offset 超出文件长度')
             if file in self.created_reports and hashlib.sha256(text.encode()).digest()!=self.created_reports[file]:
                 raise ValueError('报告已发生外部修改，请核对本轮证据')
             return {'content':text[offset:offset+12000],'next':offset+12000 if len(text)>offset+12000 else None}

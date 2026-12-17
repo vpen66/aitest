@@ -8,6 +8,8 @@ from .contracts import candidates
 from .query_ui import query_options, query_ui
 from .observations import _condition_keys, _choice_expected, checkbox_specs, observe, validate_tree
 from .navigation import _KEY_CODES
+from .result_summary import (assertion_record, network_actual, network_delta, page_delta,
+                             pause_summary, select_actual, ui_delta)
 
 
 ACTIONS = {'click', 'hover', 'fill', 'select', 'press', 'esc', 'submit', 'cancel', 'switch', 'radio', 'paginate',
@@ -47,6 +49,62 @@ def error_texts(spec):
     return [s.strip() for s in values]
 
 
+def _normalize_validation(condition):
+    if 'validation' not in condition:
+        return False
+    spec = condition.pop('validation')
+    if (not isinstance(spec, dict) or spec.keys() - {'field', 'state', 'message', 'error'}
+            or spec.get('state', 'invalid') not in ('invalid', 'valid')):
+        raise ValueError('expect.validation 需要 state=invalid|valid，可附 field 和 message')
+    state = spec.get('state', 'invalid')
+    field = spec.get('field')
+    message = spec.get('message', spec.get('error'))
+    if field is not None and (not isinstance(field, str) or not field.strip()):
+        raise ValueError('expect.validation.field 需要非空字段名')
+    if message is not None and (not isinstance(message, str) or not message.strip()):
+        raise ValueError('expect.validation.message 需要非空错误文本')
+    if state == 'valid' and message:
+        raise ValueError('expect.validation 的 valid 状态不接受错误文案')
+    if state == 'invalid' and not field and not message:
+        raise ValueError('expect.validation 需要 field 或 message')
+    if field:
+        fields = condition.setdefault('field', {})
+        if not isinstance(fields, dict):
+            raise ValueError('field 条件需要字段对象')
+        current = fields.get(field, {})
+        if not isinstance(current, dict):
+            raise ValueError('field 条件冲突')
+        current = dict(current)
+        current['invalid'] = state == 'invalid'
+        if message:
+            current['error'] = message
+        fields[field] = current
+    if message:
+        previous = error_texts(condition)
+        condition['error'] = [*previous, message] if previous else message
+    return True
+
+
+def attach_expectations(actions, expect=None, expect_dialog=None):
+    """把工具调用顶层的最终预期附到最后一步，保持逐动作 expect 完全兼容。"""
+    if expect is None and expect_dialog is None:
+        return actions
+    if not isinstance(actions, list) or not actions or not isinstance(actions[-1], dict):
+        raise ValueError('顶层 expect/expect_dialog 需要非空 actions 列表')
+    updated = list(actions)
+    last = dict(updated[-1])
+    if expect is not None:
+        if not isinstance(expect, dict) or not expect or last.get('expect'):
+            raise ValueError('顶层 expect 需要非空对象，且最后一步尚未单独声明 expect')
+        last['expect'] = expect
+    if expect_dialog is not None:
+        if last.get('expect_dialog'):
+            raise ValueError('最后一步已声明 expect_dialog')
+        last['expect_dialog'] = expect_dialog
+    updated[-1] = last
+    return updated
+
+
 def prepare(actions, allow_writes):
     if type(allow_writes) is not bool or not isinstance(actions, list) or not 1 <= len(actions) <= 50:
         raise ValueError('需要 1–50 个动作，allow_writes 必须是布尔值')
@@ -54,10 +112,19 @@ def prepare(actions, allow_writes):
     for i, item in enumerate(actions, 1):
         if isinstance(item,dict):
             item = item.copy()
+            expected_interaction = False
+            validation_declared = False
             for key in ('wait_for','check','expect'):
                 if not isinstance(item.get(key),dict):
                     continue
                 condition = item[key].copy()
+                if _normalize_validation(condition):
+                    expected_interaction = True
+                    validation_declared = True
+                if key in ('wait_for', 'expect') and (
+                        condition.get('error') or
+                        ('layer' in condition and condition['layer'] is not False)):
+                    expected_interaction = True
                 if 'layer_open' in condition:
                     if type(condition['layer_open']) is not bool or 'layer' in condition:
                         raise ValueError('layer_open 需要布尔值，不能与 layer 同传')
@@ -75,10 +142,26 @@ def prepare(actions, allow_writes):
                     item[name] = {k: v for k, v in arg.items() if k != 'strict'}
             else:
                 item = {'check': item['wait_for'], 'timeout': item.get('timeout', 3)}
-        if not isinstance(item, dict) or item.keys() - ACTIONS - {'wait_for', 'expect', 'timeout'} or len(item.keys() & ACTIONS) != 1:
-            raise ValueError(f'第 {i} 步需要一个受支持的动作，可附 wait_for、expect 和 timeout')
+        if not isinstance(item, dict) or item.keys() - ACTIONS - {'wait_for', 'expect', 'expect_dialog', 'timeout'} or len(item.keys() & ACTIONS) != 1:
+            raise ValueError(f'第 {i} 步需要一个受支持的动作，可附 wait_for、expect、expect_dialog 和 timeout')
         name = next(iter(item.keys() & ACTIONS))
         arg = item[name]
+        if expected_interaction:
+            item['_expected_interaction'] = True
+        if validation_declared:
+            item['_allow_extra_errors'] = True
+        if 'expect_dialog' in item:
+            item['_expected_interaction'] = True
+            dialog = item['expect_dialog']
+            if (not isinstance(dialog, dict) or dialog.keys() - {'title', 'action'}
+                    or not isinstance(dialog.get('title'), str) or not dialog['title'].strip()
+                    or ('action' in dialog and (not isinstance(dialog['action'], str) or not dialog['action'].strip()))):
+                raise ValueError('expect_dialog 需要 title，可附 action（预期弹层内的按钮）')
+            wait = item.setdefault('wait_for', {})
+            if not isinstance(wait, dict) or ('layer' in wait and wait['layer'] != dialog['title']):
+                raise ValueError('expect_dialog.title 与 wait_for.layer 冲突')
+            wait['layer'] = dialog['title']
+            item['_dialog_action'] = dialog.get('action')
         if name=='tree_check':
             validate_tree(arg,action=True)
         if name=='drag':
@@ -167,6 +250,10 @@ def prepare(actions, allow_writes):
                 steps.append((name, {label: value}, item if index == len(arg) else {}, timeout))
         else:
             steps.append((name, arg, item, timeout))
+            dialog_action = item.get('_dialog_action')
+            if dialog_action:
+                steps.append(('click', locator({'text': dialog_action, 'scope': 'layer'}),
+                              {'expect': {'layer': False}, 'timeout': timeout}, timeout))
         if len(steps) > 50:
             raise ValueError('按字段展开后最多 50 步')
     return steps
@@ -209,7 +296,11 @@ def interrupted(eng, start, before, expected, allow_writes, mark):
         previous = delta.get('errors', previous)
         if expected.get('_correcting'):
             errors = [text for text in errors if text not in before.get('errors', [])]
-        if any(not any(want in text for want in expected.get('error', [])) for text in errors):
+        allowed_fields = set((expected.get('field') or {}).keys())
+        unexpected = [text for text in errors
+                      if not any(want in text for want in expected.get('error', []))
+                      and text not in allowed_fields]
+        if unexpected and not expected.get('_allow_extra_errors'):
             return 'validation_error'
         if 'origin' in delta and delta['origin'] != before.get('origin'):
             return 'unexpected_navigation'
@@ -227,28 +318,39 @@ def interrupted(eng, start, before, expected, allow_writes, mark):
     return None
 
 
-async def execute_until(eng, actions, allow_writes=False):
+async def execute_until(eng, actions, allow_writes=False, *, expect=None, expect_dialog=None):
+    actions = attach_expectations(actions, expect, expect_dialog)
     steps = prepare(actions, allow_writes)
     live = eng.live
     before = await eng.live_sync()
+    initial_state = dict(before)
     initial, cursor, mark = live.seq, live.cursor, eng.mark()
     completed = 0
     action_seconds = 0.0
     observations = []
     checks = []
+    assertions = []
+    assertion_index = 0
+    expected_interactions = 0
     started = time.monotonic()
 
     def result(reason=None, detail=None):
         changes = live.after(initial)
         writes = eng.writes_since(mark)
+        write_count = sum(not w.get('blocked') for w in writes)
+        network = network_delta(eng, mark)
         elapsed = time.monotonic() - started
         return {'status': 'paused' if reason else 'completed', 'completed': completed, 'planned': len(steps),
+                'actions_completed': completed, 'actions_total': len(steps),
                 'reason': reason, 'detail': detail, 'observations': observations, 'checks':checks,
+                'assertions': assertions, 'pause': pause_summary(reason, detail, completed, len(steps), write_count),
+                'expected_interactions': expected_interactions,
                 'ms': round(elapsed * 1000), 'action_ms': round(action_seconds * 1000),
                 'check_ms': round((elapsed - action_seconds) * 1000),
                 'since': cursor, 'cursor': live.cursor, 'state': live.state, 'events': changes[-16:],
-                'truncated': live.seq - initial > 16, 'writes': sum(not w.get('blocked') for w in writes),
-                'blocked_writes':0}
+                'truncated': live.seq - initial > 16, 'writes': write_count,
+                'blocked_writes':0, 'page': page_delta(initial_state, live.state, changes),
+                'ui_delta': ui_delta(initial_state, live.state, changes), 'network_delta': network}
 
     for name, arg, item, timeout in steps:
         correcting = name in ('fill','select','checkbox','radio','switch','tree_check')
@@ -271,6 +373,7 @@ async def execute_until(eng, actions, allow_writes=False):
         expected['error'] = error_texts(item.get('wait_for', {})) + error_texts(item.get('expect', {}))
         expected['_correcting'] = correcting
         expected['_closing'] = name in ('cancel','esc') or (name=='press' and arg=='Escape')
+        expected['_allow_extra_errors'] = item.get('_allow_extra_errors', False)
         step_mark = eng.mark()
         start = live.seq
         try:
@@ -300,19 +403,49 @@ async def execute_until(eng, actions, allow_writes=False):
                     await execute_action(eng, name, arg, conditioned=True)
             finally:
                 action_seconds += time.monotonic() - action_start
-            reason, detail = await check_step(eng, item, timeout, step_mark, start, before, expected, allow_writes)
-            assertion = item.get('expect') or item.get('check')
-            if name=='drag' and not assertion:
+            reason, detail, actual = await check_step(eng, item, timeout, step_mark, start, before, expected, allow_writes)
+            assertion = {**(item.get('wait_for') or {}), **(item.get('expect') or {})}
+            if not assertion:
+                assertion = item.get('check')
+            if 'expect_rejection' in item:
+                rejection = item['expect_rejection']
+                assertion = {'response': rejection['response'], 'unchanged': rejection['unchanged']}
+                if rejection.get('error'):
+                    assertion['error'] = rejection['error']
+            if name == 'drag' and not assertion:
                 assertion = item.get('wait_for')
+            check_record = None
             if assertion:
-                checks.append({'step':completed+1,'conditions':sorted(assertion),'ok':not reason})
+                assertion_index += 1
+                actual = select_actual(actual, assertion)
+                observed_request = network_actual(eng, step_mark, assertion)
+                if observed_request:
+                    actual = {**actual, **observed_request}
+                request_ids = [r.get('id') for r in eng.since(step_mark) if r.get('id')]
+                evaluation = ('passed' if not reason else 'failed'
+                              if reason in ('wait_for','expect') else
+                              'blocked' if reason in ('network_error','overflow','render_blocked','unknown_state')
+                              else 'not_evaluated')
+                check_record = assertion_record(assertion_index, completed + 1, assertion, actual,
+                                                not reason, live.cursor, request_ids, detail, evaluation)
+                if evaluation in ('not_evaluated','blocked'):
+                    check_record['failure'] = None
+                    check_record['evaluation_reason'] = detail or reason
+                check_record['conditions'] = sorted(assertion)
+                checks.append({key: check_record.get(key) for key in
+                               ('id', 'step', 'conditions', 'ok', 'status')})
+                assertions.append(check_record)
+                if not reason and item.get('_expected_interaction'):
+                    check_record['interaction'] = 'expected_interaction'
+                    expected_interactions += 1
             if reason:
                 return result(reason, detail)
             if 'expect_rejection' in item:
                 _, fails = await observe(eng, unchanged, step_mark)
                 if fails:
+                    if check_record:
+                        check_record.update(status='failed', ok=False, failure='；'.join(fails))
                     return result('state_changed', fails)
-                checks.append({'step':completed+1,'conditions':['expect_rejection'],'ok':True})
                 observations.append({'step':completed+1, 'rejection':expected['response']['status'], 'ui_unchanged':True})
             if 'open_dialog' in item:
                 observations.append({'step':completed+1, 'dialog':live.state.get('layer'), 'fields':live.state.get('fields',[])})
@@ -352,37 +485,42 @@ async def check_step(eng, item, timeout, mark, start, before, expected, allow_wr
         # 网络和页面条件使用完整等待窗口，期间发生的校验提示由事件记录保留。
         deadline = time.monotonic() + budget
         rest = {k: v for k, v in spec.items() if k != 'error'}
+        snapshot = {}
         if rest:
-            _, fails = await observe(eng, rest, mark, budget)
+            snapshot, fails = await observe(eng, rest, mark, budget)
             if fails:
-                return fails
-        return await validation(error_texts(spec), deadline)
+                return fails, snapshot
+        fails = await validation(error_texts(spec), deadline)
+        if not fails and error_texts(spec):
+            snapshot = {**snapshot, 'errors': error_texts(spec)}
+        return fails, snapshot
 
     async def verify():
         if 'wait_for' in item:
-            fails = await check(item['wait_for'], timeout)
+            fails, actual = await check(item['wait_for'], timeout)
             if fails:
-                return 'wait_for', fails
+                return 'wait_for', fails, actual
         if not await ready(eng, timeout):
-            return 'not_ready', None
+            return 'not_ready', None, {}
         if 'expect' in item:
-            fails = await check(item['expect'], 0)
+            fails, actual = await check(item['expect'], 0)
             if fails:
-                return 'expect', fails
-        return None, None
+                return 'expect', fails, actual
+            return None, None, actual
+        return None, None, {}
 
     async def watch():
         while True:
             reason = interrupted(eng, start, before, expected, allow_writes, mark)
             if reason:
-                return reason, None
+                return reason, None, {}
             await eng.live.changed.wait()
 
     tasks = (asyncio.create_task(watch()), asyncio.create_task(verify()))
     try:
         await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         reason = interrupted(eng, start, before, expected, allow_writes, mark)
-        return (reason, None) if reason else tasks[1].result()
+        return (reason, None, {}) if reason else tasks[1].result()
     finally:
         for task in tasks:
             task.cancel()

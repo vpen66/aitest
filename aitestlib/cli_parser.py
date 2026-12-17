@@ -36,7 +36,8 @@ from .cli_explore import (
 )
 from .cli import (
     cmd_generate,
-    cmd_run
+    cmd_run,
+    cmd_replay_suite,
 )
 
 
@@ -239,6 +240,13 @@ def build_parser():
     r.add_argument("--keep-going", dest="stop", action="store_false", help="失败后继续后续独立步骤")
     r.add_argument("--allow-irreversible", action="store_true", help="允许无法回滚的写操作")
     r.set_defaults(func=cmd_run)
+
+    rp = sub.add_parser("replay-suite", help="不经过模型，回放 run_suite 固化的 scenarios/suite-*.json")
+    rp.add_argument("suite", help="黑盒工作区 scenarios/suite-*.json")
+    rp.add_argument("--allow-writes", action="store_true", help="允许固化套件执行写入动作")
+    rp.add_argument("--on-pause", choices=["stop", "continue"], default="stop")
+    rp.add_argument("--timeout-seconds", type=int, default=150)
+    rp.set_defaults(func=cmd_replay_suite)
 
     api = sub.add_parser("api", help="向唯一接口来源发起一次请求")
     api.add_argument("method")

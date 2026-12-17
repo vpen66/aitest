@@ -16,15 +16,15 @@ description: 用 aitest 在授权的真实浏览器中测试页面、表单、�
 
 ## 先选择最短路径
 
-优先自主执行。同一业务流程用 `run_flow` 合并，补充 `expect` 或 `check`。先看 `readback` 和 `recovery`，已有证据不重复查询。遇到歧义先按候选路径和用户目标调整定位，再继续未完成的动作。已发请求先按 `request_id` 和页面状态只读核对，不重放提交。独立的其他测试点可以先继续，只有缺少必要授权、必须本人验证或无法消除且影响结果的歧义才请求协助。
+优先自主执行。进入页面先用 `page_inventory` 一次盘点当前页，多个页签传 `all_tabs=true` 自动采集并恢复；它返回的 `known_suites` 可提示已固化套件。黑盒默认入口是 `run_suite`：一次提交 2–24 个相对独立的业务用例，服务端连续执行整批，只有未预期结果才返回模型；把完整业务链放进同一用例，目标每个用例 3–6 个动作。普通/兼容模式才用 `run_flow` 或 `execute_until`。先看结果中已有的 `page`、`ui_delta`、`network_delta`、`table_diff`、`assertions` 和 `readback`，只有缺少关键字段时才补调 `query_ui`、`network` 或 `live_state`。`live_state {}` 首次完整、之后按游标增量，需要完整状态才传 `full=true`。预期校验用 `expect.validation`（允许同字段其他提示并存），预期弹层用 `expect_dialog`；`readback.suggestions` 给出未 verified 写请求对应的 GET 回读编号，优先用它补断言，不要让正常业务分支落入意外暂停。成功批会返回 `saved_suite`，后续用 `replay_suite` 或 `aitest replay-suite` 直接回放，不再重新规划。暂停结果带 `checkpoint` 时，用 `run_suite {"checkpoint":"..."}` 只继续未尝试的剩余用例；`not_evaluated`/`blocked` 断言仅表示未到达或被环境阻塞，不等于失败。
 
 权限树先用 `query_ui` 的 `include=["tree"]`，再原样使用完整 `path` 执行 `tree_check`。拖拽用 `drag` 配合 `table.order` 校验。局部图片遇到多个目标，按 `live_frame` 返回的候选 `index` 选取。自由测试携带 `case_id`，使用相同编号 `save_evidence`。结束前检查 `quality_report.acceptance.exploration`，仅报告明确核对的条件，`observed`、`review`、`paused` 不能直接标成通过。
 
 `browser_open` 首次默认有头，优先复用 `~/.aitest/chrome-profile`。用户明确要求无头时传 `headless=true`，要求显示窗口时传 `headless=false`。后续省略沿用当前选择，已打开时可以只传 `headless` 切换。切换后重新核对身份与页面，不重放动作。所有无头站点共用 `~/.aitest/chrome-profile-headless`，有头和无头各自保留登录态。窗口是否显示不影响页面请求。
 
-`network_policy=audit`、`write_guard=off` 表示只记录请求。页面登录、查询、新增、修改和删除会实际提交。按用户给出的测试范围执行，无需预先列举接口，使用可辨认的测试数据，回查结果并报告残留。若用户要求只读，只执行明确的只读操作。
+`network_policy=audit`、`write_guard=off` 表示只记录请求。页面登录、查询、新增、修改和删除会实际提交。按用户给出的测试范围执行，无需预先列举接口，使用可辨认的测试数据，回查结果并报告残留。若用户要求只读，只执行明确的只读操作。写入、业务错误或断言失败的计划会自动留一张与 cursor 绑定的证据图；不要每一步截图。
 
-- `browser_status` 返回 `next=browser_open` 时打开用户指定的地址，换站后核对身份。用 `run_flow` 组合测试步骤，`query_ui` 传 `include=["matrix"]` 核对矩阵，使用 `checkbox` 和 `matrix_edit`。通过 `save_evidence.case_id` 关联截图。结束时用 `quality_report` 核对证据和请求。若有预置验收计划，先读需求再通过 `acceptance_run` 执行。
+- `browser_status` 返回 `next=browser_open` 时打开用户指定的地址，换站后核对身份。黑盒用 `run_suite` 一次提交多个业务用例，通用模式用 `run_flow`；`query_ui` 传 `include=["matrix"]` 核对矩阵，使用 `checkbox` 和 `matrix_edit`。通过 `save_evidence.case_id` 关联截图。结束时用 `quality_report` 核对证据和请求。若有预置验收计划，先读需求再通过 `acceptance_run` 执行。
 
 - 未知响应结构先传 `network {"path":"/orders","view":"schema"}`，按返回路径和请求编号核对字段。多阶段流程用 `run_flow`，传命名 stages，每段包括 actions 和可选 evidence。
 
@@ -32,14 +32,14 @@ description: 用 aitest 在授权的真实浏览器中测试页面、表单、�
 - 用 `query_ui {"selector":"h1","include":["text","styles","bounds","attributes"]}` 读取可见内容和计算样式。只在需要兼容已有命令脚本时用 `batch`。被策略拒绝时按提示改用专用工具，不通过其他执行入口重试脚本。
 - 临时数据通过 `run_scenario` 的 `test_data` 声明授权、非敏感别名和恢复方式。预先确认清理与回查，检查 `metrics.test_data`。停用后仍有残留，需在报告中注明。
 - 复测前用 `regression_check` 核对 `folder`、`site`、`feature` 和 `case_ids`。手写报告用 `reports` 传目录内相对路径。逐项核对 `missing`、`manual_review` 和 `unreadable`，不要把没有复测的旧缺陷标成已修复。
-- 已获授权且可安全修改的文本字段，优先一次调用 `field_validation` 测完整组边界。检查每项 `input_matched`、`ok`、`restore` 和 `writes`。自动保存、提交和跨页面验证需按写场景安排回查、清理。
+- 已获授权且可安全修改的文本字段，优先一次调用 `field_validation_batch` 提交 2–8 个字段和各自 cases，测完整组边界并恢复。单项 `field_validation` 仅保留兼容。检查每项 `input_matched`、`ok`、`restore` 和 `writes`。自动保存、提交和跨页面验证需按写场景安排回查、清理。
 - 无人值守可预先配置 `mcp-serve --auto-start-url <授权网址>` 或 `chrome --headless`。遇到 `render_blocked` 先检查动画、遮挡及环境，保留未测项，禁止直接重放写操作。
 
 - 已知场景用 `run_scenario` 或 `aitest run`。查 `.aitest/` 对应站点的 workflows、scenarios 和 knowledge。增量回归用 `run --suite … --changed BASE --list` 先看范围。
-- MCP 探索第一步用 `live_state {}` 看当前状态，后续 `{"delta":true}` 取增量，`{"wait_ms":1500}` 自动等待变化。字段、按钮、页签和校验优先用 `query_ui`，需要值时显式加 `values`。
+- MCP 探索第一步用 `live_state {}` 看当前状态，后续 `{}` 自动按游标增量（也可 `{"delta":true}`），`{"wait_ms":1500}` 自动等待变化。字段、按钮、页签和校验优先用 `query_ui`，需要值时显式加 `values`；页面未变时重复查询返回缓存标记，避免重复读语义树。
 - 把同一流程的点击、填选、条件检查 `check` 和结果查询 `query_ui` 合成一次 `execute_until`，例如 `{"actions":[{"click":"新增","wait_for":{"layer":"新增商品"}},{"fill":{"名称":"示例","数量":1}},{"select":{"类别":"水果"}}]}`。预期校验写 `expect.error` 或 `wait_for.error` 的明确文案。预期 HTTP 4xx 时，在同一步附 `response` 的 `method`、`path_exact` 和 `status`。`paused` 时读 reason 和 events，先回查可能已发送的写请求，禁止直接重放。`allow_writes=false` 不能阻止点击产生写入。
 - 需要详细结构、接口和短引用时用 `inspect_feature`，它的 `since` 只接受数字快照编号。短引用只用于紧接着的单次 `act`，如 `{"action":"click","ref":"b1","snapshot_id":1}`。页面变动后重新定位。稳定步骤用中文业务名称。
-- 仅在需要视觉证据时用 `execute_until` 的 `vision=auto`。动态画面可用 `live_state` 的 `vision=stream` 开启本地检测，直接调 `live_frame {}`，自动等待首帧，后续默认裁剪并返回区域坐标。`unchanged=true` 复用上次画面，不必补调截图。仅需整页布局时传 `mode=full`。结束后 `vision=off`。不要每步截图或重复 `page_state`。
+- 仅在需要视觉证据时用 `execute_until` 的 `vision=auto`。动态画面可用 `live_state` 的 `vision=stream` 开启本地检测，直接调 `live_frame {}`，自动等待首帧，后续默认裁剪并返回区域坐标。`unchanged=true` 复用上次画面，不必补调截图。整页布局传 `mode=full`（可配 `scale`），局部裁剪用 `selector`；`mode=region` 必须带 `selector`。结束后 `vision=off`。不要每步截图或重复 `page_state`。
 - 同名按钮先用 `table` 确认行，再用 `execute_until` 的 `{"click":{"text":"查看","row":"唯一行文本"}}`。还可用 `role`、`scope`、`context`、`row_exact` 消除歧义，不用 `first` 猜测目标。请求记录用 `network`，布局用 `layout`。已有脚本或专用工具无法覆盖的混合操作再用 `batch`。避免用 JS 读取凭据、猜接口或用固定等待猜页面状态。
 - 整个功能优先读 [测试计划](references/planning.md)。先收集验收依据，建立测试点和预期，再用 `plan_tests` 和 `execute_plan`。MCP 以 `plan` 传对象或以 `path` 传文件。首次运行可用 `aitest doctor --offline` 核对本机能力。
 

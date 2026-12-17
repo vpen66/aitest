@@ -98,3 +98,96 @@ class Snapshots:
             if label and sum(v.get("label") == label for v in previous[1]["controls"].values()) == 1:
                 return {label: args["value"]}
         raise ValueError("引用不唯一、动作不匹配或控件不存在")
+
+
+async def page_inventory(eng, *, tabs=None, all_tabs=False, include_values=False, limit=20):
+    """一次采集当前页（可选依次切换页签）的紧凑页面清单，并尽量恢复原页签。"""
+    from .actions import execute_action
+    from .query_ui import query_ui
+
+    if type(all_tabs) is not bool or type(include_values) is not bool:
+        raise ValueError('all_tabs 和 include_values 需要布尔值')
+    if type(limit) is not int or not 1 <= limit <= 50:
+        raise ValueError('limit 需要 1–50 整数')
+    if tabs is not None and (not isinstance(tabs, list) or not 1 <= len(tabs) <= 12 or
+                             any(not isinstance(name, str) or not name.strip() for name in tabs)):
+        raise ValueError('tabs 需要 1–12 个非空页签名称')
+    if tabs is not None and all_tabs:
+        raise ValueError('tabs 和 all_tabs 不能同时使用')
+
+    include = ['tabs', 'fields', 'buttons', 'validation', 'dialogs', 'loading']
+    if include_values:
+        include.append('values')
+
+    async def snapshot():
+        ui = await query_ui(eng, scope='page', include=include, limit=limit)
+        table = None
+        try:
+            value = await eng.table(scope='page', limit=min(limit, 5))
+            if isinstance(value, dict) and value.get('count') == 1:
+                table = {'columns': value.get('columns', []), 'rowCount': value.get('rowCount', 0),
+                         'rows': value.get('rows', [])[:3], 'pager': value.get('pager', '')}
+        except (AttributeError, RuntimeError, OSError):
+            pass
+        tabs_now = ui.get('tabs') or []
+        active = next((item.get('name') for item in tabs_now if item.get('selected')), '')
+        state = getattr(eng, 'live', None)
+        state = getattr(state, 'state', {}) or {}
+        return {'url': state.get('url') or '', 'route': state.get('route') or '',
+                'title': state.get('title') or '', 'active_tab': active,
+                'tabs': tabs_now, 'fields': ui.get('fields', []), 'buttons': ui.get('buttons', []),
+                'validation': ui.get('validation', []), 'dialogs': ui.get('dialogs', []),
+                'loading': ui.get('loading', False), 'table': table}
+
+    first = await snapshot()
+    available = first.get('tabs') or []
+    if all_tabs:
+        targets = [item.get('name') for item in available if not item.get('disabled') and item.get('name')]
+    elif tabs is not None:
+        names = []
+        for name in tabs:
+            item = next((row for row in available if row.get('name') == name), None)
+            if not item:
+                raise ValueError(f'找不到页签「{name}」；可用页签：{[row.get("name") for row in available]}')
+            if item.get('disabled'):
+                raise ValueError(f'页签「{name}」当前禁用')
+            names.append(name)
+        targets = names
+    else:
+        targets = []
+
+    original = first.get('active_tab') or ''
+    collected = [first]
+    current = original
+    truncated = False
+    if len(targets) > 12:
+        targets = targets[:12]
+        truncated = True
+    try:
+        for name in targets:
+            if name == current:
+                continue
+            await execute_action(eng, 'click', {'text': name, 'role': 'tab', 'exact': True})
+            try:
+                await eng.wait_idle(3.0, .1, dom=True)
+            except (TypeError, AttributeError):
+                pass
+            if hasattr(eng, 'live_sync'):
+                await eng.live_sync()
+            state = await snapshot()
+            collected.append(state)
+            current = state.get('active_tab') or name
+    finally:
+        if original and current != original:
+            try:
+                await execute_action(eng, 'click', {'text': original, 'role': 'tab', 'exact': True})
+                await eng.wait_idle(3.0, .1, dom=True)
+                if hasattr(eng, 'live_sync'):
+                    await eng.live_sync()
+                current = original
+            except (RuntimeError, OSError, AttributeError):
+                pass
+    return {'status': 'partial' if truncated else 'completed',
+            'tabs_total': len(available), 'tabs_collected': len(collected),
+            'original_tab': original, 'restored': not original or current == original,
+            'truncated': truncated, 'pages': collected}
