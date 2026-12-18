@@ -1,6 +1,7 @@
 """短计划只执行一次。遇到计划外状态，把控制权交还调用者。"""
 import asyncio
 import math
+import re
 import time
 
 from .actions import execute_action
@@ -13,14 +14,16 @@ from .result_summary import (assertion_record, network_actual, network_delta, pa
 
 
 ACTIONS = {'click', 'hover', 'fill', 'select', 'press', 'esc', 'submit', 'cancel', 'switch', 'radio', 'paginate',
-           'query_ui', 'check', 'goto', 'checkbox', 'open_dialog', 'expect_rejection','tree_check','drag'}
+           'query_ui', 'check', 'goto', 'reload', 'checkbox', 'open_dialog', 'expect_rejection','tree_check','drag'}
 ROLES = ('button', 'link', 'tab', 'menuitem', 'option', 'combobox', 'textbox', 'checkbox', 'radio', 'row', 'switch')
 
 
 def locator(target):
-    allowed = {'text', 'role', 'scope', 'row', 'row_exact', 'context', 'selector', 'exact'}
-    if target.keys() - allowed or not (target.get('text') or target.get('selector')):
-        raise ValueError('请提供 text 或 selector。同名目标用 role、row、scope 或 context 限定，不支持 first')
+    allowed = {'text', 'role', 'scope', 'row', 'row_exact', 'context', 'selector', 'exact', 'candidate_id'}
+    if target.keys() - allowed or not (target.get('text') or target.get('selector') or target.get('candidate_id')):
+        raise ValueError('请提供 text、selector 或 candidate_id。同名目标可用 role、row、scope 或 context 限定，不支持 first')
+    if 'candidate_id' in target and (not isinstance(target['candidate_id'], str) or not target['candidate_id'].strip()):
+        raise ValueError('candidate_id 需要非空字符串，来自上一次 ambiguous 的候选列表')
     for key in target.keys() & {'text', 'row', 'selector'}:
         if not isinstance(target[key], str) or not target[key].strip():
             raise ValueError(f'{key} 需要非空文字')
@@ -47,6 +50,19 @@ def error_texts(spec):
     if not values or any(not isinstance(s, str) or not s.strip() for s in values):
         raise ValueError('error 需要明确的报错文本或非空文本列表')
     return [s.strip() for s in values]
+
+
+def _safe_recovery_action(name, arg):
+    if name in ('fill', 'select', 'checkbox', 'radio', 'switch', 'tree_check',
+                'cancel', 'esc', 'query_ui', 'check', 'goto', 'reload'):
+        return True
+    if name == 'press' and str(arg).strip().lower() == 'escape':
+        return True
+    if name == 'click' and isinstance(arg, dict):
+        text = re.sub(r'\s+', '', str(arg.get('text') or ''))
+        return text in {'取消', '放弃', '放弃修改', '确认放弃', '继续编辑', '关闭',
+                        '关闭弹窗', '返回', '返回列表', '重置'}
+    return False
 
 
 def _normalize_validation(condition):
@@ -143,7 +159,11 @@ def prepare(actions, allow_writes):
             else:
                 item = {'check': item['wait_for'], 'timeout': item.get('timeout', 3)}
         if not isinstance(item, dict) or item.keys() - ACTIONS - {'wait_for', 'expect', 'expect_dialog', 'timeout'} or len(item.keys() & ACTIONS) != 1:
-            raise ValueError(f'第 {i} 步需要一个受支持的动作，可附 wait_for、expect、expect_dialog 和 timeout')
+            actual = sorted(item) if isinstance(item, dict) else type(item).__name__
+            hint = ('；wait_for 不能单独作为动作，只等待/核对请写 {"check":{"text":"..."}}'
+                    if isinstance(item, dict) and 'wait_for' in item and not (item.keys() & ACTIONS) else '')
+            raise ValueError(f'第 {i} 步需要一个受支持的动作，可附 wait_for、expect、expect_dialog 和 timeout；'
+                             f'实际键 {actual}{hint}；每个动作恰一个动作键，例如 {{"click":"保存"}} 或 {{"check":{{"text":"新增成功"}}}}')
         name = next(iter(item.keys() & ACTIONS))
         arg = item[name]
         if expected_interaction:
@@ -193,7 +213,11 @@ def prepare(actions, allow_writes):
             name, arg = 'click', target
         if name == 'goto' and (not isinstance(arg, str) or not arg.strip() or not arg.startswith('#/')
                                or not isinstance(item.get('wait_for'), dict) or not item['wait_for'].get('route')):
-            raise ValueError('短计划 goto 仅支持站内哈希路由，示例 {"goto":"#/orders","wait_for":{"route":"#/orders"}}。其他导航使用 act 的 text')
+            hint = ''
+            if isinstance(arg, str) and '#/' in arg and arg.startswith(('http://', 'https://', '/')):
+                hint = f'；请去掉来源前缀，改传 "#/{arg.split("#/", 1)[1]}"'
+            raise ValueError('短计划 goto 仅支持站内哈希路由，示例 {"goto":"#/orders","wait_for":{"route":"#/orders"}}。'
+                             f'其他导航使用 act 的 text{hint}')
         if name == 'submit' and not allow_writes:
             raise ValueError('submit 需明确 allow_writes=true。需清理时请用 run_scenario')
         if name in ('click', 'hover'):
@@ -327,6 +351,7 @@ async def execute_until(eng, actions, allow_writes=False, *, expect=None, expect
     initial, cursor, mark = live.seq, live.cursor, eng.mark()
     completed = 0
     action_seconds = 0.0
+    action_seconds_by_name = {}
     observations = []
     checks = []
     assertions = []
@@ -346,6 +371,7 @@ async def execute_until(eng, actions, allow_writes=False, *, expect=None, expect
                 'assertions': assertions, 'pause': pause_summary(reason, detail, completed, len(steps), write_count),
                 'expected_interactions': expected_interactions,
                 'ms': round(elapsed * 1000), 'action_ms': round(action_seconds * 1000),
+                'action_ms_by_name': {name: round(value * 1000) for name, value in action_seconds_by_name.items()},
                 'check_ms': round((elapsed - action_seconds) * 1000),
                 'since': cursor, 'cursor': live.cursor, 'state': live.state, 'events': changes[-16:],
                 'truncated': live.seq - initial > 16, 'writes': write_count,
@@ -354,7 +380,7 @@ async def execute_until(eng, actions, allow_writes=False, *, expect=None, expect
 
     for name, arg, item, timeout in steps:
         correcting = name in ('fill','select','checkbox','radio','switch','tree_check')
-        if before.get('errors') and not correcting and name not in ('cancel','esc','query_ui','check') and not (name=='press' and arg=='Escape'):
+        if before.get('errors') and not _safe_recovery_action(name,arg):
             # 上一步纠错后，给正在退出的提示一个有限的消失窗口。未消失时不点击。
             wait_start, wait_mark = live.seq, eng.mark()
             deadline = time.monotonic() + min(.35, timeout)
@@ -402,7 +428,9 @@ async def execute_until(eng, actions, allow_writes=False, *, expect=None, expect
                 elif name != 'check':
                     await execute_action(eng, name, arg, conditioned=True)
             finally:
-                action_seconds += time.monotonic() - action_start
+                spent = time.monotonic() - action_start
+                action_seconds += spent
+                action_seconds_by_name[name] = action_seconds_by_name.get(name, 0) + spent
             reason, detail, actual = await check_step(eng, item, timeout, step_mark, start, before, expected, allow_writes)
             assertion = {**(item.get('wait_for') or {}), **(item.get('expect') or {})}
             if not assertion:

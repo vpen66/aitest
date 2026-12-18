@@ -137,7 +137,8 @@ def run_pattern(cli, url, pattern):
                 report = json.loads(invoke('quality_report')['content'][0]['text'])
             else:
                 result = json.loads(invoke('run_suite', case_id='roundtrip', cases=[
-                    {'id': 'validation-save', 'stages': [{
+                    {'id': 'validation-save', 'no_readback_reason': '回读由下一 case 的显式刷新与 GET 断言完成',
+                     'stages': [{
                         'name': '校验、保存',
                         'actions': [
                             {'fill': {'金额': '0'}, 'expect': {'validation': {
@@ -153,9 +154,12 @@ def run_pattern(cli, url, pattern):
                         'actions': [
                             {'click': '刷新', 'expect': {
                                 'response': {'method': 'GET', 'path_exact': '/value', 'status': 200},
-                                'text': '已保存：12.5'}}]}]},
-                ])['content'][0]['text'])
-                assert result['status'] == 'completed' and result['cases_completed'] == 2, result
+                                'text': '已保存：12.5'}},
+                            {'check': {'text': '已保存：12.5'}}]}]},
+                ] + [{'id': f'confirm-{i}', 'stages': [{'name': '再次确认', 'actions': [
+                    {'check': {'text': '已保存：12.5'}}, {'check': {'text': '已保存：12.5'}}]}]}
+                    for i in range(1, 7)])['content'][0]['text'])
+                assert result['status'] == 'completed' and result['cases_completed'] == 8, result
                 report = json.loads(invoke('quality_report')['content'][0]['text'])
             elapsed = time.monotonic() - started
             return {'pattern': pattern, 'mcp_calls': calls, 'tool_counts': tools,

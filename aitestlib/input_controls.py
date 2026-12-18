@@ -47,10 +47,10 @@ class InputControls:
                      exact: bool = True, row: str | None = None, *, strict: bool = False,
                      hover: bool = False, selector: str | None = None,
                      context: list[str] | None = None, row_exact: bool = False,
-                     first: bool = False) -> dict:
+                     first: bool = False, candidate_id: str | None = None) -> dict:
         opts = {"text": text, "role": role, "scope": scope, "exact": exact, "row": row,
                 "strict": strict, "hover": hover, "selector": selector, "context": context,
-                "rowExact": row_exact, "first": first}
+                "rowExact": row_exact, "first": first, "candidate_id": candidate_id}
         js = f"""
         (() => {{
           const o = {json.dumps(opts, ensure_ascii=False)};
@@ -73,8 +73,44 @@ class InputControls:
             if (o.strict && rows.length > 1) return JSON.stringify({{err: 'ambiguous'}});
             root = rows[0];
           }}
-          const hits = A.find(o.text, {{...o, root, all: o.strict}});
-          if (o.strict && hits.length > 1 && !o.first) return JSON.stringify({{err: 'ambiguous'}});
+          const memoKey = location.origin + location.pathname + location.search + location.hash
+            + '|' + A.norm(o.text) + '|' + (o.role || '');
+          const candidateSig = e => e.tagName.toLowerCase() + '|' + (e.getAttribute('role') || '')
+            + '|' + String(e.parentElement?.className || '').slice(0, 80);
+          let hits;
+          if (o.candidate_id) {{
+            const saved = window.__aitCandidates;
+            const parts = String(o.candidate_id).split(':');
+            const picked = saved && parts.length === 2 && saved.token === parts[0] ? saved.hits[Number(parts[1])] : null;
+            if (!picked || !picked.isConnected || !A.rendered(picked)) return JSON.stringify({{err: 'candidate_stale'}});
+            window.__aitLocatorMemory = window.__aitLocatorMemory || {{}};
+            window.__aitLocatorMemory[saved.key] = {{signature: candidateSig(picked), count: saved.hits.length}};
+            hits = [picked];
+            o.strict = true;
+          }} else {{
+            hits = A.find(o.text, {{...o, root, all: o.strict}});
+            if (o.strict && hits.length > 1) {{
+              const inner = hits.filter(e => !hits.some(other => other !== e && A.within(other, e)));
+              if (inner.length) hits = inner;
+            }}
+            if (o.strict && hits.length > 1 && !o.first) {{
+              const token = Math.random().toString(36).slice(2, 8);
+              window.__aitCandidates = {{token, hits, key: memoKey}};
+              const memory = (window.__aitLocatorMemory || {{}})[memoKey];
+              const learned = memory && memory.count === hits.length
+                ? hits.findIndex(e => candidateSig(e) === memory.signature) : -1;
+              return JSON.stringify({{err: 'ambiguous', candidate_token: token,
+                candidates: hits.slice(0, 8).map((e, i) => {{
+                  const b = e.getBoundingClientRect();
+                  return {{candidate_id: token + ':' + i, tag: e.tagName.toLowerCase(),
+                    role: e.getAttribute('role') || '', text: A.txt(e).slice(0, 60),
+                    bounds: {{x: Math.round(b.left), y: Math.round(b.top),
+                              width: Math.round(b.width), height: Math.round(b.height)}},
+                    context: String(e.parentElement?.className || '').split(/\\s+/).slice(0, 3).join('.')}};
+                }}),
+                ...(learned >= 0 ? {{learned_candidate_id: token + ':' + learned}} : {{}})}});
+            }}
+          }}
           const el = o.strict ? hits[0] : hits;
           if (!el) return JSON.stringify({{err: 'not-found'}});
           const target = window.__ait.clickTarget(el);
@@ -97,7 +133,7 @@ class InputControls:
                     exact: bool = True, row: str | None = None, required: bool = True, *,
                     strict: bool = False, ready_timeout: float = 1.5, hover: bool = False,
                     selector: str | None = None, context: list[str] | None = None, row_exact: bool = False,
-                    first: bool = False) -> dict:
+                    first: bool = False, candidate_id: str | None = None) -> dict:
         await self.ensure()
         deadline = time.monotonic() + (ready_timeout if required else 0)
         while True:
@@ -109,14 +145,25 @@ class InputControls:
             if row_exact:
                 options["row_exact"] = True
             loc = await self.locate(text, role=role, scope=scope, exact=exact, row=row, strict=strict,
-                                    hover=hover, first=first, **options)
-            if not loc.get("err") or loc["err"] == "ambiguous" or time.monotonic() >= deadline:
+                                    hover=hover, first=first, candidate_id=candidate_id, **options)
+            if not loc.get("err") or loc["err"] in ("ambiguous", "candidate_stale") or time.monotonic() >= deadline:
                 break
             await asyncio.sleep(0.075)
         if loc.get("err"):
             if required:
                 action = "悬停" if hover else "点击"
-                why = f"{loc['err']}，被 {loc['cover']} 覆盖" if loc.get("cover") else loc["err"]
+                if loc.get("err") == "ambiguous" and loc.get("candidates"):
+                    parts = []
+                    for item in loc["candidates"][:4]:
+                        b = item.get("bounds") or {}
+                        parts.append(f"{item.get('candidate_id')}={item.get('role') or item.get('tag')}"
+                                     f"「{item.get('text', '')}」@{b.get('x')},{b.get('y')} {b.get('width')}x{b.get('height')}")
+                    learned = (f"learned_candidate_id={loc['learned_candidate_id']}；"
+                               if loc.get("learned_candidate_id") else "")
+                    why = (f"ambiguous（{len(loc['candidates'])} 候选）；请带 click.candidate_id："
+                           + learned + "；".join(parts))
+                else:
+                    why = f"{loc['err']}，被 {loc['cover']} 覆盖" if loc.get("cover") else loc["err"]
                 raise RuntimeError(f"无法{action}「{text}」（{why}）")
             return loc
         await self._mouse(loc["x"], loc["y"], click=not hover)

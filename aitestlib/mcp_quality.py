@@ -77,6 +77,7 @@ class QualitySession:
         self.attach_attempts = self.attach_retries = self.recoveries = 0
         self.cdp_calls, self.cdp_seconds = Counter(), Counter()
         self.action_ms = self.check_ms = self.cursor_resets = 0
+        self.action_ms_by_name = {}
 
     def begin(self, now):
         if self.first_call is None:
@@ -104,6 +105,8 @@ class QualitySession:
 
     def plan_result(self, result):
         self.action_ms += result['action_ms']
+        for name, value in result.get('action_ms_by_name', {}).items():
+            self.action_ms_by_name[name] = self.action_ms_by_name.get(name, 0) + value
         self.check_ms += result['check_ms']
         self.lengths[result['planned']] += 1
         self.completed_steps += result['completed']
@@ -171,6 +174,7 @@ class QualitySession:
                        'cdp_calls': sum(self.cdp_calls.values()), 'cdp_ms': round(sum(self.cdp_seconds.values()) * 1000),
                        'cdp_by_method_ms': {k: round(v * 1000, 1) for k, v in self.cdp_seconds.items()},
                        'action_ms': self.action_ms, 'check_ms': self.check_ms},
+            'action_ms_by_name': dict(self.action_ms_by_name),
             'cursor_resets': self.cursor_resets,
             'field_validation': {**self.fields, 'outcomes':dict(self.outcomes)},
             'js': {'batches': self.js_batches, 'commands': self.js_commands,

@@ -242,7 +242,12 @@ def _condition_keys(spec) -> set[str]:
     if not isinstance(spec, dict) or not spec:
         raise ValueError("条件需要一个非空对象或可见文本")
     if unknown := spec.keys() - _CHECKS:
-        raise ValueError(f"未知条件：{', '.join(sorted(unknown))}。可用条件 {', '.join(sorted(_CHECKS))}")
+        hint = ''
+        if 'timeout' in unknown:
+            hint += '；timeout 是动作顶层字段，不是 wait_for/expect 条件'
+        if 'dialog' in unknown:
+            hint += '；确认或弹层预期用 expect_dialog:{"title":"..."}，不是 wait_for.dialog'
+        raise ValueError(f"未知条件：{', '.join(sorted(unknown))}。可用条件 {', '.join(sorted(_CHECKS))}{hint}")
     if 'checkbox' in spec:
         checkbox_specs(spec['checkbox'])
     if 'tree_check' in spec:

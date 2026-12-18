@@ -21,6 +21,7 @@ from aitestlib.exploration import Exploration
 from aitestlib.flow import run_flow
 from aitestlib.flow import prepare_suite
 from aitestlib.inspection import page_inventory
+from aitestlib.plan_compiler import compile_suite
 from aitestlib.live import Live
 from aitestlib.mcpsrv import Server, _save_replayable_suite
 from aitestlib.result_summary import pause_summary, project_plan
@@ -56,6 +57,78 @@ class ArgumentValidationTests(unittest.IsolatedAsyncioTestCase):
     async def test_tool_help_redirects_action_names_to_run_suite(self):
         with self.assertRaisesRegex(ValueError, 'run_suite.*tool_help'):
             await self.server.call('tool_help', {'name': 'expect_dialog'})
+        with self.assertRaisesRegex(ValueError, '未开放.*run_suite'):
+            await self.server.call('tool_help', {'name': 'run_flow'})
+        with self.assertRaisesRegex(ValueError, 'matrix_edit.*run_suite'):
+            await self.server.call('tool_help', {'name': 'matrix_edit'})
+
+    async def test_tool_help_run_suite_example_satisfies_current_compiler(self):
+        help_result = json.loads(await self.server.call('tool_help', {'name': 'run_suite'}))
+        self.assertEqual(len(help_result['examples'][0]['cases']), 8)
+        compile_suite(help_result['examples'][0]['cases'], True)
+        self.assertIn('wait_for', help_result['description'])
+        schema = next(tool for tool in self.server.tools if tool['name'] == 'run_suite')['inputSchema']
+        self.assertEqual(schema['properties']['cases']['minItems'], 8)
+
+    async def test_invalid_action_error_names_case_and_wait_for_hint(self):
+        bad = {'id': 'bad-action', 'name': '坏动作',
+               'stages': [{'name': '核对', 'actions': [
+                   {'check': {'text': '列表'}},
+                   {'wait_for': {'text': '列表'}, 'expect_dialog': {'title': '提示'}}]}]}
+        other = {'id': 'other', 'stages': [{'name': '核对', 'actions': [
+            {'check': {'text': '列表'}}, {'check': {'text': '列表'}}]}]}
+        with self.assertRaises(ValueError) as caught:
+            prepare_suite([bad, other], True)
+        message = str(caught.exception)
+        self.assertIn('用例「bad-action」', message)
+        self.assertIn('第 1 段「核对」', message)
+        self.assertIn('wait_for 不能单独作为动作', message)
+        self.assertIn('check', message)
+
+    async def test_run_suite_readback_at_top_level_gets_case_hint(self):
+        with self.assertRaisesRegex(ValueError, 'readback/no_readback_reason 属于 cases'):
+            await self.server.call('run_suite', {'cases': [], 'readback': {}})
+
+    async def test_unknown_condition_names_give_specific_hints(self):
+        cases = [
+            {'id': 'bad-timeout', 'stages': [{'name': '核对', 'actions': [
+                {'click': '保存', 'wait_for': {'timeout': 1}}, {'check': {'text': '列表'}}]}]},
+            {'id': 'bad-dialog', 'stages': [{'name': '核对', 'actions': [
+                {'click': '启用', 'wait_for': {'dialog': '启用额度规则'}}, {'check': {'text': '列表'}}]}]},
+        ]
+        for case, hint in zip(cases, ('timeout 是动作顶层字段', 'expect_dialog')):
+            other = {'id': 'other', 'stages': [{'name': '核对', 'actions': [
+                {'check': {'text': '列表'}}, {'check': {'text': '列表'}}]}]}
+            with self.assertRaises(ValueError) as caught:
+                prepare_suite([case, other], True)
+            self.assertIn(hint, str(caught.exception))
+
+    async def test_full_url_goto_error_suggests_hash_path(self):
+        case = {'id': 'bad-goto', 'stages': [{'name': '导航', 'actions': [
+            {'goto': 'http://localhost:5173/#/orders', 'wait_for': {'route': '#/orders'}},
+            {'check': {'text': '订单'}}]}]}
+        other = {'id': 'other', 'stages': [{'name': '核对', 'actions': [
+            {'check': {'text': '列表'}}, {'check': {'text': '列表'}}]}]}
+        with self.assertRaises(ValueError) as caught:
+            prepare_suite([case, other], True)
+        self.assertIn('改传 "#/orders"', str(caught.exception))
+
+    async def test_missing_condition_error_is_case_oriented(self):
+        cases = [{'id': f'missing-{i}', 'stages': [{'name': '只观察', 'actions': [
+            {'click': '查询'}, {'query_ui': {'include': ['fields']}}]}]} for i in range(2)]
+        with self.assertRaises(ValueError) as caught:
+            prepare_suite(cases, True)
+        message = str(caught.exception)
+        self.assertIn('用例至少需要一个', message)
+        self.assertIn('query_ui 只收集信息', message)
+        self.assertNotIn('run_flow', message)
+
+    async def test_candidate_id_click_reaches_engine_without_text(self):
+        from aitestlib.actions import execute_action
+        engine = SimpleNamespace(click=AsyncMock(return_value={'ok': True}))
+        await execute_action(engine, 'click', {'candidate_id': 'abc123:1'}, conditioned=True)
+        kwargs = engine.click.await_args.kwargs
+        self.assertEqual(kwargs['candidate_id'], 'abc123:1')
 
     async def test_blackbox_files_path_duplicate_offset_and_size_limits(self):
         (self.root / 'contracts/input.md').write_text('hello', encoding='utf-8')
@@ -123,6 +196,8 @@ class FlowResultTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(assertion['actual']['route'], '/done')
         self.assertIn('w1', assertion['request_ids'])
         self.assertIsNone(result['pause'])
+        self.assertIn('click', result['action_ms_by_name'])
+        self.assertIsInstance(result['action_ms_by_name']['click'], int)
 
     async def test_top_level_validation_expectation_is_an_expected_interaction(self):
         eng = self.make_engine()
@@ -204,6 +279,18 @@ class FlowResultTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, '至少需要一个'):
             await run_flow(self.make_engine(), [{'name': 'x', 'actions': [{'click': '保存'}]}])
 
+    async def test_goto_same_url_is_noop_when_reload_not_requested(self):
+        eng = self.make_engine()
+        async def ev(expr):
+            if expr == 'location.href':
+                return 'https://example.test/start'
+            return {'route': '/start', 'title': 'Start'}
+        eng.ev = AsyncMock(side_effect=ev)
+        result = await eng.goto('https://example.test/start', settle=0, reload=False)
+        self.assertEqual(result['route'], '/start')
+        expressions = [call.args[0] for call in eng.ev.await_args_list]
+        self.assertFalse(any('window.__nav' in expr or 'location.href =' in expr for expr in expressions))
+
     async def test_interrupted_plan_marks_unreached_assertion_not_evaluated(self):
         eng = self.make_engine()
 
@@ -269,6 +356,7 @@ class FlowResultTests(unittest.IsolatedAsyncioTestCase):
         eng.ev = AsyncMock(return_value={'fields': []})
         server = Server(AsyncMock(return_value=eng))
         server.engine = eng
+        server.allow_small_suites = True
         first = json.loads(await server.call('query_ui', {'include': ['fields']}))
         second = json.loads(await server.call('query_ui', {'include': ['fields']}))
         self.assertEqual(second['fields'], first['fields'])
@@ -293,6 +381,7 @@ class FrameProtocolTests(unittest.IsolatedAsyncioTestCase):
         eng.vision.last_region = {'reason': 'requested_full', 'semantic_reason': 'no_target', 'source': 'full'}
         server = Server(AsyncMock(return_value=eng))
         server.engine = eng
+        server.allow_small_suites = True
         self.assertEqual(await server.call('live_frame', {'mode': 'full', 'scale': 2}), 'jpeg')
         self.assertEqual(eng.vision.read.await_args.kwargs['scale'], 2)
         with self.assertRaisesRegex(ValueError, 'mode=region 需要 selector'):
@@ -364,6 +453,17 @@ class EvidenceAndReportingTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('data.password', item['observed_fields'])
         self.assertEqual(item['suggested_expect']['response']['path_exact'], '/api/units')
         self.assertEqual(audit.summary()['readbacks']['verified'], 0)
+
+    def test_network_summary_combines_schema_and_safe_scalar_preview(self):
+        eng = Engine('', {})
+        eng.requests = [{'id': 'r1', 'method': 'GET', 'url': 'https://example.test/api/units',
+                         'status': 200, 'finished': True, 'resource_type': 'Fetch',
+                         'resp': json.dumps({'rows': [{'id': 11, 'name': '公斤', 'password': 'secret'}]})}]
+        result = eng.network(request_id='r1', view='summary')
+        self.assertEqual(len(result), 1)
+        self.assertIn('$.rows.0.name', result[0]['response_schema'])
+        self.assertEqual(result[0]['response_fields']['rows.0.name'], '公斤')
+        self.assertNotIn('rows.0.password', result[0]['response_fields'])
 
     def test_saved_suite_is_deduplicated_and_versions_changes(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -476,6 +576,7 @@ class EvidenceAndReportingTests(unittest.IsolatedAsyncioTestCase):
             eng.shot = AsyncMock(side_effect=shot)
             server = Server(AsyncMock(return_value=eng), workspace=workspace)
             server.engine = eng
+            server.allow_small_suites = True
             result = json.loads(await server.call('execute_until', {
                 'case_id': 'evidence-case',
                 'actions': [{'click': '保存', 'expect': {'route': '/done'}}]}))
@@ -509,6 +610,7 @@ class EvidenceAndReportingTests(unittest.IsolatedAsyncioTestCase):
             eng.shot = AsyncMock(side_effect=shot)
             server = Server(AsyncMock(return_value=eng), workspace=workspace)
             server.engine = eng
+            server.allow_small_suites = True
             await server.call('quality_report', {})
             await server.call('tool_help', {'name': 'run_suite'})
             await server.call('save_evidence', {'case_id': 'fresh'})
@@ -540,17 +642,18 @@ class SuiteTests(unittest.IsolatedAsyncioTestCase):
             eng.click = AsyncMock(side_effect=click)
             server = Server(AsyncMock(return_value=eng), workspace=workspace)
             server.engine = eng
+            server.allow_small_suites = True
             result = json.loads(await server.call('run_suite', {
                 'case_id': 'suite-day', 'cases': [
                     {'id': 'a', 'stages': [{'name': 'A', 'actions': [
-                        {'click': 'One', 'wait_for': {'route': '/one'}}]}]},
+                        {'click': 'One', 'wait_for': {'route': '/one'}}, {'check': {'route': '/one'}}]}]},
                     {'id': 'b', 'stages': [{'name': 'B', 'actions': [
-                        {'click': 'Two', 'wait_for': {'route': '/two'}}]}]}]}))
+                        {'click': 'Two', 'wait_for': {'route': '/two'}}, {'check': {'route': '/two'}}]}]}]}))
             self.assertEqual((result['status'], result['cases_total'], result['cases_completed'],
-                              result['actions_completed']), ('completed', 2, 2, 2))
+                              result['actions_completed']), ('completed', 2, 2, 4))
             self.assertEqual([case['id'] for case in result['cases']], ['suite-day:a', 'suite-day:b'])
-            self.assertEqual(result['assertions_total'], 2)
-            self.assertEqual(result['assertions_passed'], 2)
+            self.assertEqual(result['assertions_total'], 4)
+            self.assertEqual(result['assertions_passed'], 4)
             self.assertEqual(eng.click.await_count, 2)
             saved = result['saved_suite']
             self.assertTrue(saved.startswith('scenarios/suite-'))
@@ -562,6 +665,7 @@ class SuiteTests(unittest.IsolatedAsyncioTestCase):
                     'pages': [{'route': '/two', 'url': saved_data['page']['url']}]})):
                 inventory = json.loads(await server.call('page_inventory', {}))
             self.assertEqual(inventory['known_suites'][0]['path'], saved)
+            self.assertTrue(inventory['known_suites'][0]['matched'])
             eng.click.reset_mock()
             replay = json.loads(await server.call('replay_suite', {'path': saved}))
             self.assertEqual((replay['status'], replay['cases_completed'], replay['cases_total']),
@@ -602,11 +706,12 @@ class SuiteTests(unittest.IsolatedAsyncioTestCase):
             eng.click = AsyncMock(return_value={})
             server = Server(AsyncMock(return_value=eng), workspace=workspace)
             server.engine = eng
+            server.allow_small_suites = True
             result = json.loads(await server.call('run_suite', {'cases': [
                 {'id': 'a', 'stages': [{'name': 'A', 'actions': [
-                    {'click': 'One', 'wait_for': {'route': '/one'}, 'timeout': 0.05}]}]},
+                    {'click': 'One', 'wait_for': {'route': '/one'}, 'timeout': 0.05}, {'check': {'route': '/one'}}]}]},
                 {'id': 'b', 'stages': [{'name': 'B', 'actions': [
-                    {'click': 'Two', 'wait_for': {'route': '/two'}}]}]}]}))
+                    {'click': 'Two', 'wait_for': {'route': '/two'}}, {'check': {'route': '/two'}}]}]}]}))
             self.assertEqual((result['status'], result['cases_completed'], result['cases_remaining']),
                              ('paused', 0, 2))
             self.assertEqual(eng.click.await_count, 1)
@@ -636,18 +741,22 @@ class SuiteTests(unittest.IsolatedAsyncioTestCase):
             eng.click = AsyncMock(side_effect=click)
             server = Server(AsyncMock(return_value=eng), workspace=workspace)
             server.engine = eng
+            server.allow_small_suites = True
             cases = [
                 {'id': 'a', 'stages': [{'name': 'A', 'actions': [
-                    {'click': 'One', 'wait_for': {'route': '/one'}}]}]},
+                    {'click': 'One', 'wait_for': {'route': '/one'}}, {'check': {'route': '/one'}}]}]},
                 {'id': 'b', 'stages': [{'name': 'B', 'actions': [
-                    {'click': 'Two', 'wait_for': {'route': '/two'}, 'timeout': 0.05}]}]},
+                    {'click': 'Two', 'wait_for': {'route': '/two'}, 'timeout': 0.05}, {'check': {'route': '/two'}}]}]},
                 {'id': 'c', 'stages': [{'name': 'C', 'actions': [
-                    {'click': 'Three', 'wait_for': {'route': '/three'}}]}]},
+                    {'click': 'Three', 'wait_for': {'route': '/three'}}, {'check': {'route': '/three'}}]}]},
             ]
             first = json.loads(await server.call('run_suite', {'cases': cases}))
             self.assertEqual((first['status'], first['cases_completed'], first['checkpoint_cases']),
                              ('paused', 1, 1))
             self.assertTrue(first['checkpoint'])
+            self.assertEqual(first['exception']['type'], 'ExceptionPack')
+            self.assertIn('resume', first['exception']['allowed_actions'])
+            self.assertEqual(first['exception']['checkpoint'], first['checkpoint'])
             resumed = json.loads(await server.call('run_suite', {
                 'checkpoint': first['checkpoint'],
                 'resume_actions': [{'click': 'Fixed', 'wait_for': {'route': '/fixed'}}]}))
@@ -685,12 +794,13 @@ class SuiteTests(unittest.IsolatedAsyncioTestCase):
             eng.click = AsyncMock(side_effect=click)
             server = Server(AsyncMock(return_value=eng), workspace=workspace)
             server.engine = eng
+            server.allow_small_suites = True
             cases = [
                 {'id': 'ok', 'stages': [{'name': 'A', 'actions': [
-                    {'click': 'One', 'wait_for': {'route': '/one'}}]}],
+                    {'click': 'One', 'wait_for': {'route': '/one'}}, {'check': {'route': '/one'}}]}],
                  'cleanup': [{'click': 'Clean', 'wait_for': {'route': '/clean'}}]},
                 {'id': 'bad', 'stages': [{'name': 'B', 'actions': [
-                    {'click': 'Bad', 'wait_for': {'route': '/two'}, 'timeout': 0.05}]}],
+                    {'click': 'Bad', 'wait_for': {'route': '/two'}, 'timeout': 0.05}, {'check': {'route': '/two'}}]}],
                  'cleanup': [{'click': 'Clean2', 'wait_for': {'route': '/clean2'}}]},
             ]
             result = json.loads(await server.call('run_suite', {'cases': cases}))
@@ -732,31 +842,88 @@ class SuiteTests(unittest.IsolatedAsyncioTestCase):
             eng.click = AsyncMock(side_effect=click)
             server = Server(AsyncMock(return_value=eng), workspace=workspace)
             server.engine = eng
+            server.allow_small_suites = True
             result = json.loads(await server.call('run_suite', {'cases': [
                 {'id': 'readback', 'stages': [{'name': '保存', 'actions': [
-                    {'click': 'Save', 'wait_for': {'route': '/save'}}]}],
+                    {'click': 'Save', 'wait_for': {'route': '/save'}}, {'check': {'route': '/save'}}]}],
                  'readback': {'method': 'GET', 'path_exact': '/api/units', 'status': 200,
                               'json': {'data.name': {'equals': '公斤'}, 'data.id': {'equals': 11}}}},
                 {'id': 'next', 'stages': [{'name': '下一步', 'actions': [
-                    {'click': 'Other', 'wait_for': {'route': '/other'}}]}]},
+                    {'click': 'Other', 'wait_for': {'route': '/other'}}, {'check': {'route': '/other'}}]}]},
             ]}))
             self.assertEqual((result['status'], result['cases_completed']), ('completed', 2))
             assertion = result['cases'][0]['assertions'][-1]
             self.assertEqual((assertion['status'], assertion['automatic']), ('passed', True))
             self.assertEqual(assertion['actual']['request_id'], 'g1')
             self.assertEqual(result['cases'][0]['readback']['status'], 'verified')
-            self.assertEqual(server.report()['write_audit']['readbacks']['verified'], 1)
+            report = server.report()
+            self.assertEqual(report['write_audit']['readbacks']['verified'], 1)
+            auto_records = [item for entry in report['acceptance']['exploration']['entries']
+                            for item in entry['assertions'] if item.get('automatic')]
+            self.assertEqual([item['status'] for item in auto_records], ['passed'])
+            self.assertEqual(report['acceptance']['exploration']['assertions']['total'],
+                             report['metrics']['assertions']['total'])
             rejected = json.loads(await server.call('run_suite', {'cases': [
                 {'id': 'bad-readback', 'stages': [{'name': '保存', 'actions': [
-                    {'click': 'SaveBad', 'wait_for': {'route': '/savebad'}}]}],
+                    {'click': 'SaveBad', 'wait_for': {'route': '/savebad'}}, {'check': {'route': '/savebad'}}]}],
                  'readback': {'method': 'GET', 'path_exact': '/api/units', 'status': 200,
                               'json': {'data.name': {'equals': '公斤'}}}},
                 {'id': 'not-run', 'stages': [{'name': '不执行', 'actions': [
-                    {'click': 'Other', 'wait_for': {'route': '/other'}}]}]},
+                    {'click': 'Other', 'wait_for': {'route': '/other'}}, {'check': {'route': '/other'}}]}]},
             ]}))
             self.assertEqual((rejected['status'], rejected['cases_completed'],
                               rejected['cases'][0]['reason']), ('paused', 0, 'readback_failed'))
             self.assertEqual(rejected['cases'][0]['assertions'][-1]['status'], 'failed')
+
+    async def test_unknown_write_exception_limits_resume_actions_to_read_only(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = init_workspace(Path(folder) / 'box', 'https://example.test')
+            workspace = Workspace(root)
+            eng = Engine('', {})
+            eng.conn = AsyncMock(closed=False)
+            eng.conn.closed = False
+            eng.live.update({'origin': workspace.origin, 'route': '/start',
+                             'url': workspace.origin + '/start', 'title': 'T',
+                             'layer': '', 'layer_open': False, 'layer_stack': [],
+                             'errors': [], 'notices': [], 'fields': []})
+            eng.ev = AsyncMock(return_value=workspace.origin)
+            eng.live_sync = AsyncMock(side_effect=lambda: eng.live.state)
+            eng.wait_idle = AsyncMock(return_value=True)
+            eng.state = AsyncMock(side_effect=lambda: dict(eng.live.state))
+            eng.dump = AsyncMock(return_value={})
+
+            async def click(text, **kwargs):
+                if text == 'Save':
+                    eng.requests.append({'id': 'w9', 'method': 'POST', 'url': workspace.origin + '/api/x',
+                                         'finished': False, 'status': None})
+                    eng.live.emit('network_error')
+                else:
+                    eng.live.update({'route': '/one'})
+                return {}
+
+            eng.click = AsyncMock(side_effect=click)
+            server = Server(AsyncMock(return_value=eng), workspace=workspace)
+            server.engine = eng
+            server.allow_small_suites = True
+            result = json.loads(await server.call('run_suite', {'cases': [
+                {'id': 'unknown', 'stages': [{'name': '保存', 'actions': [
+                    {'click': 'Save', 'wait_for': {'route': '/never'}, 'timeout': 0.05},
+                    {'check': {'route': '/never'}}]}]},
+                {'id': 'later', 'stages': [{'name': '后续', 'actions': [
+                    {'click': 'One', 'wait_for': {'route': '/one'}}, {'check': {'route': '/one'}}]}]},
+            ]}))
+            self.assertEqual(result['status'], 'paused')
+            self.assertTrue(result['exception']['unknown_write'])
+            self.assertEqual(result['exception']['allowed_actions'], ['readback', 'abort', 'report_bug'])
+            why = result['exception']['expected_vs_actual']
+            self.assertIsInstance(why, list)
+            with self.assertRaisesRegex(ValueError, '只允许只读回查'):
+                await server.call('run_suite', {
+                    'checkpoint': result['checkpoint'],
+                    'resume_actions': [{'click': 'One', 'wait_for': {'route': '/one'}},
+                                       {'check': {'route': '/one'}}]})
+            still = server.suite_checkpoints[result['checkpoint']]
+            self.assertEqual(still['allowed_actions'], ['readback', 'abort', 'report_bug'])
 
     async def test_field_validation_batch_aggregates_fields_and_records_each_group(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -766,6 +933,7 @@ class SuiteTests(unittest.IsolatedAsyncioTestCase):
                                   ev=AsyncMock(return_value=workspace.origin))
             server = Server(AsyncMock(return_value=eng), workspace=workspace)
             server.engine = eng
+            server.allow_small_suites = True
             results = [{'status': 'passed', 'total': 2, 'passed': 2, 'restore': 'verified',
                         'cases': [{'index': 1, 'expect': 'valid', 'classification': 'accepted', 'ok': True},
                                   {'index': 2, 'expect': 'valid', 'classification': 'accepted', 'ok': True}]},
@@ -808,6 +976,81 @@ class InventoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result['restored'])
         self.assertEqual(current['name'], 'A')
         self.assertEqual(result['pages'][0]['table']['rowCount'], 2)
+
+    async def test_locator_prefers_innermost_duplicate_tab_candidates(self):
+        eng = Engine('', {})
+        seen = []
+
+        async def ev(expr):
+            if 'A.find(o.text' in expr:
+                seen.append(expr)
+                return json.dumps({'err': 'not-found'})
+            return 'true'
+
+        eng.ev = ev
+        await eng.locate('供应商', role='tab', exact=True, strict=True)
+        self.assertIn('const inner = hits.filter', seen[-1])
+        self.assertIn('candidate_id', seen[-1])
+        self.assertIn('learned_candidate_id', seen[-1])
+        self.assertIn('window.__aitLocatorMemory', seen[-1])
+
+    async def test_ambiguous_click_error_lists_candidates_and_learned_id(self):
+        eng = Engine('', {})
+        eng.ensure = AsyncMock()
+        eng.locate = AsyncMock(return_value={'err': 'ambiguous', 'learned_candidate_id': 'ab:0', 'candidates': [
+            {'candidate_id': 'ab:0', 'tag': 'div', 'role': 'tab', 'text': '供应商',
+             'bounds': {'x': 328, 'y': 92, 'width': 42, 'height': 22}}]})
+        with self.assertRaises(RuntimeError) as caught:
+            await eng.click('供应商', role='tab', strict=True, ready_timeout=0.01)
+        message = str(caught.exception)
+        self.assertIn('learned_candidate_id=ab:0', message)
+        self.assertIn('ab:0=tab「供应商」', message)
+
+
+class PlanCompilerTests(unittest.TestCase):
+    def test_compiler_requires_complete_cases_but_allows_read_only_probe(self):
+        one = {'id': 'one', 'stages': [{'name': 'one', 'actions': [
+            {'click': 'Inspect', 'wait_for': {'route': '/done'}}]}]}
+        check = {'id': 'check', 'probe': True, 'stages': [{'name': 'check', 'actions': [
+            {'check': {'route': '/done'}}]}]}
+        full = {'id': 'full', 'stages': [{'name': 'full', 'actions': [
+            {'click': 'Inspect', 'wait_for': {'route': '/done'}}, {'check': {'text': 'ok'}}]}]}
+        with self.assertRaisesRegex(ValueError, '至少 8 个 case'):
+            compile_suite([check, full], True)
+        with self.assertRaisesRegex(ValueError, '完整业务链'):
+            compile_suite([one, full], True, allow_small=True)
+        legacy = compile_suite([one, full], True, strict=False)
+        self.assertEqual(legacy[0]['steps'], 1)
+        with self.assertRaisesRegex(ValueError, '只读单步'):
+            compile_suite([{**one, 'probe': True}, full], True, allow_small=True)
+        prepared = compile_suite([check, full], True, allow_small=True)
+        self.assertEqual(len(prepared[0]['state_ids']), 1)
+        self.assertEqual(len(prepared[1]['state_ids']), 2)
+        self.assertTrue(prepared[0]['probe'])
+        probes = [{**check, 'id': f'p{i}'} for i in range(3)]
+        complete = [{**full, 'id': f'f{i}'} for i in range(5)]
+        with self.assertRaisesRegex(ValueError, '最多 2 个 probe'):
+            compile_suite(probes + complete, True)
+
+    def test_compiler_requires_readback_or_explicit_no_readback_reason_for_writes(self):
+        write = {'id': 'write', 'stages': [{'name': '保存', 'actions': [
+            {'click': '保存', 'wait_for': {'route': '/done'}}, {'check': {'route': '/done'}}]}]}
+        reading = {'id': 'read', 'stages': [{'name': '读取', 'actions': [
+            {'click': 'Inspect', 'wait_for': {'route': '/done'}}, {'check': {'route': '/done'}}]}]}
+        with self.assertRaisesRegex(ValueError, 'readback'):
+            compile_suite([write] + [{**reading, 'id': f'read-{i}'} for i in range(7)], True)
+        waived = [{**write, 'no_readback_reason': '该接口没有 GET 回读接口'}]
+        prepared = compile_suite(waived + [{**reading, 'id': f'read-{i}'} for i in range(7)], True)
+        self.assertEqual(prepared[0]['no_readback_reason'], '该接口没有 GET 回读接口')
+
+    def test_open_confirmation_button_is_not_treated_as_write(self):
+        opening = {'id': 'open-confirm', 'stages': [{'name': '打开确认', 'actions': [
+            {'click': '启用', 'expect_dialog': {'title': '启用额度规则'}},
+            {'check': {'text': '启用'}}]}]}
+        reading = {'id': 'read', 'stages': [{'name': '读取', 'actions': [
+            {'check': {'text': '列表'}}, {'check': {'text': '列表'}}]}]}
+        prepared = compile_suite([opening] + [{**reading, 'id': f'read-{i}'} for i in range(7)], True)
+        self.assertIsNone(prepared[0]['readback'])
 
 
 class WorkspaceResolutionTests(unittest.TestCase):

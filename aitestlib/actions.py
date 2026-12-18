@@ -167,7 +167,7 @@ async def execute_action(engine, name: str, arg=None, *, conditioned: bool = Fal
             raise ValueError("reload 需要 wait_for 就绪条件")
         return await engine.reload()
     if name == "goto":
-        return await engine.goto(str(arg), settle=0) if conditioned else await engine.goto(str(arg))
+        return await engine.goto(str(arg), settle=0, reload=False) if conditioned else await engine.goto(str(arg))
     if name == "js":
         if (policy := current.get()) and not policy.js:
             raise PolicyError(policy.instructions)
@@ -185,7 +185,7 @@ async def execute_action(engine, name: str, arg=None, *, conditioned: bool = Fal
                 "exact": spec.get("exact", True), "row": spec.get("row")}
         if spec.get("strict", bool(spec.get("role") or spec.get("row"))):
             opts["strict"] = True
-        for key in ("selector", "context", "row_exact", "first"):
+        for key in ("selector", "context", "row_exact", "first", "candidate_id"):
             if key in spec:
                 opts[key] = spec[key]
         if spec.get("selector") or spec.get("context"):
@@ -202,8 +202,8 @@ async def execute_action(engine, name: str, arg=None, *, conditioned: bool = Fal
             opts["ready_timeout"] = ready_timeout
         text = spec.get("text", "")
         if not text:
-            if not (spec.get("selector") or spec.get("context")):
-                raise ValueError("click 需要 text，或用 selector/context 限定目标")
+            if not (spec.get("selector") or spec.get("context") or spec.get("candidate_id")):
+                raise ValueError("click 需要 text、selector、context 或 candidate_id 限定目标")
             opts["exact"] = False
         return await engine.click(text, **opts)
     if name == "open":

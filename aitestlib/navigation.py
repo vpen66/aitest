@@ -17,9 +17,6 @@ _KEY_CODES = {"Backspace": 8, "Tab": 9, "Enter": 13, "Escape": 27, "Space": 32,
 
 
 class Navigation:
-    async def reload(self):
-        await self.conn.call("Page.reload")
-
     async def open_row(self, row_text: str, action: str) -> dict:
         return await self.click(action, row=row_text)
 
@@ -87,13 +84,16 @@ class Navigation:
         up = {key: value for key, value in event.items() if key != "text"}
         await self.conn.call("Input.dispatchKeyEvent", {**up, "type": "keyUp"})
 
-    async def goto(self, target: str, settle: float | None = None) -> dict:
+    async def goto(self, target: str, settle: float | None = None, *, reload: bool = True) -> dict:
         await self.ensure()
+        hash_only = False
         if target.startswith(("#", "/", "http://", "https://", "file://")):
             if target.startswith("//"):
                 raise ValueError("跨站导航请显式写完整 URL")
             current = await self.ev("location.href") or ""
             expected = target if target.startswith("http") else urljoin(current, target)
+            if not reload and current == expected:
+                return await self.ev("({route: window.__ait.route(), title: document.title})")
             # 只改 #hash 的路由不换文档，不能按"新文档"等；同 URL 赋值会真的重载，要等。
             hash_only = current != expected and current.split("#")[0] == expected.split("#")[0]
             await self.ev("window.__nav = Math.random()")
@@ -129,9 +129,38 @@ class Navigation:
             await asyncio.sleep(0.05)
         else:
             raise RuntimeError("导航超时，文档未就绪")
-        await self.ensure(force=True)
+        if not hash_only:
+            await self.ensure(force=True)
         if settle is None:
             await self.wait_idle(1.2, .12, dom=True)
+        return await self.ev("({route: window.__ait.route(), title: document.title})")
+
+    async def reload(self):
+        """显式重载当前页面并等待新文档接管，供 goto 的 no-op 同 URL 语义使用。"""
+        await self.ensure()
+        await self.ev("window.__nav = Math.random()")
+        await self.conn.call("Page.reload")
+        end = time.time() + 5
+        while time.time() < end:
+            try:
+                if await self.ev("window.__nav") is None:
+                    break
+            except RuntimeError:
+                pass
+            await asyncio.sleep(0.05)
+        else:
+            raise RuntimeError("刷新超时，文档未完成接管")
+        end = time.time() + 5
+        while time.time() < end:
+            try:
+                if await self.ev("document.readyState") == "complete":
+                    break
+            except RuntimeError:
+                pass
+            await asyncio.sleep(0.05)
+        else:
+            raise RuntimeError("刷新超时，文档未就绪")
+        await self.ensure(force=True)
         return await self.ev("({route: window.__ait.route(), title: document.title})")
 
     async def wait_idle(self, timeout: float = 3.0, quiet: float = .35, *, dom=False):

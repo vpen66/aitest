@@ -55,7 +55,10 @@ def prepare_flow(stages, allow_writes=False):
         if (not isinstance(stage, dict) or stage.keys() - {'name', 'actions', 'evidence'}
                 or not isinstance(stage.get('name'), str) or not stage['name'].strip()):
             raise ValueError(f'第 {index} 段需要 name 和 actions，可附 evidence')
-        steps = prepare(stage.get('actions'), allow_writes)
+        try:
+            steps = prepare(stage.get('actions'), allow_writes)
+        except ValueError as exc:
+            raise ValueError(f'第 {index} 段「{stage["name"]}」：{exc}') from None
         total += len(steps)
         conditioned = conditioned or any(
             'wait_for' in item or 'expect' in item or name == 'tree_check'
@@ -69,7 +72,8 @@ def prepare_flow(stages, allow_writes=False):
     if total > 100:
         raise ValueError('流程展开后最多 100 步')
     if not conditioned:
-        raise ValueError('run_flow 至少需要一个 expect、check、wait_for、open_dialog 或 tree_check 验证条件')
+        raise ValueError('用例至少需要一个 expect、check、wait_for、open_dialog 或 tree_check 验证条件；'
+                         'query_ui 只收集信息，不算验证，请补 check 或 expect')
     return total
 
 
@@ -91,9 +95,16 @@ def prepare_suite(cases, allow_writes=False):
     seen = set()
     total = 0
     for index, case in enumerate(cases, 1):
-        if (not isinstance(case, dict) or case.keys() - {'id', 'name', 'stages', 'expect', 'expect_dialog', 'cleanup', 'readback'}
+        if (not isinstance(case, dict) or case.keys() - {'id', 'name', 'stages', 'expect', 'expect_dialog', 'cleanup', 'readback', 'probe', 'no_readback_reason'}
                 or not isinstance(case.get('stages'), list) or not case['stages']):
-            raise ValueError(f'第 {index} 个用例需要 stages，可附 id、name、expect、expect_dialog、cleanup、readback')
+            raise ValueError(f'第 {index} 个用例需要 stages，可附 id、name、expect、expect_dialog、cleanup、readback、probe、no_readback_reason')
+        if 'probe' in case and type(case['probe']) is not bool:
+            raise ValueError(f'第 {index} 个用例 probe 需要布尔值')
+        no_readback_reason = case.get('no_readback_reason')
+        if no_readback_reason is not None and (
+                not isinstance(no_readback_reason, str) or not no_readback_reason.strip()
+                or len(no_readback_reason) > 300):
+            raise ValueError(f'第 {index} 个用例 no_readback_reason 需要不超过 300 字符的非空说明')
         name = case.get('name') or f'case-{index}'
         if not isinstance(name, str) or not name.strip() or len(name) > 120:
             raise ValueError(f'第 {index} 个用例 name 需要不超过 120 字符')
@@ -104,7 +115,10 @@ def prepare_suite(cases, allow_writes=False):
             raise ValueError(f'用例 id 重复：{ident}')
         seen.add(ident)
         stages = _apply_final_expect(case['stages'], case.get('expect'), case.get('expect_dialog'))
-        steps = prepare_flow(stages, allow_writes)
+        try:
+            steps = prepare_flow(stages, allow_writes)
+        except ValueError as exc:
+            raise ValueError(f'用例「{ident}」{name.strip()}：{exc}') from None
         total += steps
         cleanup = case.get('cleanup')
         if cleanup is not None:
@@ -127,12 +141,14 @@ def prepare_suite(cases, allow_writes=False):
                 if spec['method'] not in ('GET', 'HEAD'):
                     raise ValueError('readback 只允许 GET 或 HEAD')
                 if not any(key in spec for key in ('json', 'schema', 'response_contains')):
-                    raise ValueError('readback 需要 json、schema 或 response_contains 字段断言')
+                    raise ValueError('readback 需要 json、schema 或 response_contains 字段断言；'
+                                     '例如 {"method":"GET","path_exact":"/api/x","status":200,"response_contains":"成功"}')
                 validate_network('response', spec)
                 normalize.append(spec)
             readback = normalize
         prepared.append({'id': ident, 'name': name.strip(), 'stages': stages, 'steps': steps,
-                         'cleanup': cleanup, 'readback': readback})
+                         'cleanup': cleanup, 'readback': readback, 'probe': bool(case.get('probe')),
+                         'no_readback_reason': no_readback_reason})
     if total > 300:
         raise ValueError('套件展开后最多 300 步')
     return prepared

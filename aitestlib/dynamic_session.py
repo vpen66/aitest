@@ -43,6 +43,17 @@ class DynamicSession:
             if self.active:
                 raise ToolFailure('还有操作未结束，未切换站点')
             url,headless = open_options(args,self.chrome)
+            if self.current is not self.idle and self.engine and getattr(self.engine, 'conn', None):
+                current_url = ((getattr(self.engine, 'live', None) and self.engine.live.state.get('url'))
+                               or self.engine.target.get('url', ''))
+                from urllib.parse import urlsplit
+                old, wanted = urlsplit(current_url), urlsplit(url)
+                if (self.chrome and headless == self.chrome.headless
+                        and old.scheme == wanted.scheme and old.netloc == wanted.netloc
+                        and old.path == wanted.path):
+                    raise ToolFailure(
+                        '已经在同源页面，站内路由不要用 browser_open 重复打开；'
+                        '需要重置页面请在 run_suite 内使用 goto 动作')
             self.switching = True
             try:
                 return await self.open(url,headless)
@@ -102,6 +113,12 @@ class DynamicSession:
                 raise PolicyError('站点不匹配，已停止')
             result.update(origin=bound.origin,session_reset=bool(previous and restart),
                           run_id=self.current.acceptance.id,case_ids=list(self.current.acceptance.rows))
+            try:
+                inventory = json.loads(await asyncio.wait_for(
+                    self.current._dispatch('page_inventory', {'limit':20}), 8))
+                result['inventory'] = inventory
+            except Exception as exc:
+                result['inventory_error'] = str(exc)[:160]
             return json.dumps(result,ensure_ascii=False)
         except BaseException:
             # 导航失败后不能让随后的操作落到上一次打开的站点。

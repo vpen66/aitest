@@ -162,6 +162,25 @@ class ExecutorTest(unittest.IsolatedAsyncioTestCase):
         result = await execute_until(self.eng, [{'click': '检查', 'wait_for': {'error': '错误'}}])
         self.assertEqual(result['reason'], 'network_error')
 
+    async def test_existing_validation_error_allows_safe_dismiss_actions(self):
+        self.eng.live.update({'errors': ['请至少选择一项操作或功能权限']})
+
+        def dismiss(*args, **kwargs):
+            state = dict(self.eng.live.state)
+            state['errors'] = []
+            self.eng.live.update(state)
+
+        self.eng.click.side_effect = dismiss
+        result = await execute_until(self.eng, [{'click': '放弃修改'}])
+        self.assertEqual(result['status'], 'completed')
+        self.eng.click.assert_awaited_once()
+
+    async def test_existing_validation_error_still_blocks_unrelated_click(self):
+        self.eng.live.update({'errors': ['请至少选择一项操作或功能权限']})
+        result = await execute_until(self.eng, [{'click': '保存'}])
+        self.assertEqual(result['reason'], 'validation_error')
+        self.eng.click.assert_not_awaited()
+
     async def test_choice_and_pagination(self):
         self.eng.choice = AsyncMock(return_value={'count': 1, 'checked': True})
         self.eng.paginate = AsyncMock()

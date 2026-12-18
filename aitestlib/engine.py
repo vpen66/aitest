@@ -439,4 +439,19 @@ class Engine(InputControls, SelectControls, Navigation):
                             "error": request.get("network_error")})
             if len(records) == limit:
                 break
+        if len(records) == 1 and view in (None, 'summary') and records[0].get('request_id') and records[0].get('status') is not None:
+            rec = records[0]
+            try:
+                from .network_fields import response_fields
+                detail = response_fields(self.requests[mark:], method=rec['method'], path=rec['path'],
+                                         status=rec['status'], request_id=rec['request_id'], view='schema')
+                if detail.get('state') == 'ready':
+                    rec['response_schema'] = detail.get('schema', {})
+                    rec['response_schema_truncated'] = bool(detail.get('schema_truncated'))
+                raw = next((item for item in self.requests[mark:] if item.get('id') == rec['request_id']), None)
+                if raw:
+                    from .data_ledger import _readback_preview
+                    rec['response_fields'] = _readback_preview(raw, limit=20)
+            except (ValueError, TypeError, RecursionError):
+                pass
         return records

@@ -12,14 +12,19 @@ from threading import Thread
 import yaml
 
 
+_VALIDATION_CASES = [{'id':f'verify-{i}', 'stages':[{'name':'verify','actions':[
+    {'check':{'text':'verified'}}, {'check':{'text':'verified'}}]}]} for i in range(1,7)]
+
 STEPS = [
     ('quality_report', {}, 'browser_open'),
-    ('browser_open', {}, 'audit'),
+    ('browser_open', {}, '"inventory":'),
     ('live_state', {}, 'audit'),
     ('blackbox_files', {'action':'read', 'path':'requirements/check.md'}, 'local-contract'),
     ('run_suite', {'cases':[
         {'id':'smoke','stages':[{'name':'smoke','actions':[{'click':'Check'}, {'check':{'text':'verified'}}]}]},
-        {'id':'tree','stages':[{'name':'tree','actions':[{'tree_check':{'path':['All'],'checked':True}}]}]}]},'tree_mismatch'),
+        *_VALIDATION_CASES,
+        {'id':'tree','stages':[{'name':'tree','actions':[{'tree_check':{'path':['All'],'checked':True}},
+                                                            {'check':{'text':'verified'}}]}]}]},'tree_mismatch'),
     ('run_suite',{},'verified'),
     ('blackbox_files', {'action':'write', 'path':'reports/result.md', 'content':'verified'}, 'saved'),
 ]
@@ -92,12 +97,10 @@ class LocalModel(BaseHTTPRequestHandler):
                 nodes = paused['cases'][-1]['readback']['recovery']['ui']['tree']
                 assert len(nodes)==2 and not any(n['checked'] for n in nodes)
                 paths = {n['path'][0]:n['path'] for n in nodes}
-                args = {'cases':[
-                    {'id':'verify','stages':[{'name':'verify','actions':[
-                        {'tree_check':{'path':paths['Web'],'checked':True}},
-                        {'check':{'tree_check':{'path':paths['Mobile'],'checked':False}}},
-                        {'check':{'tree_check':{'path':paths['Web'],'checked':True}}}]}]},
-                    {'id':'final','stages':[{'name':'final','actions':[{'check':{'text':'verified'}}]}]}]}
+                args = {'checkpoint': paused['checkpoint'], 'resume_actions':[
+                    {'tree_check':{'path':paths['Web'],'checked':True}},
+                    {'check':{'tree_check':{'path':paths['Mobile'],'checked':False}}},
+                    {'check':{'tree_check':{'path':paths['Web'],'checked':True}}}]}
             if args.get('standard_session'):
                 args = {**args,'standard_session':self.server.key}
             self.emit('content_block_delta',index=0,delta={'type':'input_json_delta','partial_json':json.dumps(args)})

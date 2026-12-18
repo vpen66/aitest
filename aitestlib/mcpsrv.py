@@ -32,6 +32,7 @@ from .scenario import CONTROL_ACTIONS
 
 PROTOCOL = "2024-11-05"
 READ_TIMEOUT = 10
+READBACK_WAIT = 4.0
 ATTACH_DELAYS = (0, .2, .5, 1.0)
 
 
@@ -57,7 +58,9 @@ def _save_replayable_suite(workspace, prepared, origin, page=None):
         return None
     safe = [{**{'id': case['id'], 'name': case['name'], 'stages': case['stages']},
              **({'cleanup': case['cleanup']} if case.get('cleanup') else {}),
-             **({'readback': case['readback']} if case.get('readback') else {})}
+             **({'readback': case['readback']} if case.get('readback') else {}),
+             **({'no_readback_reason': case['no_readback_reason']} if case.get('no_readback_reason') else {}),
+             **({'probe': True} if case.get('probe') else {})}
             for case in prepared if not _contains_sensitive_input(case['stages'])
             and not _contains_sensitive_input(case.get('cleanup'))
             and not _contains_sensitive_input(case.get('readback'))]
@@ -113,7 +116,7 @@ def _write_resume_draft(workspace, saved, resume_actions, origin):
     return path.relative_to(workspace.root).as_posix()
 
 
-async def _auto_readbacks(eng, mark, specs, stage, step, wait=1.2):
+async def _auto_readbacks(eng, mark, specs, stage, step, wait=READBACK_WAIT):
     from urllib.parse import urlsplit
     from .observations import observe, check
     from .contracts import select_request
@@ -140,6 +143,31 @@ async def _auto_readbacks(eng, mark, specs, stage, step, wait=1.2):
     return rows
 
 
+def _exception_pack(case_result, checkpoint):
+    reason = case_result.get('reason') or (case_result.get('pause') or {}).get('reason')
+    if not reason:
+        return None
+    pause = case_result.get('pause') or {}
+    unknown_write = bool(case_result.get('writes') and reason in
+                         ('network_error', 'unknown_state', 'render_blocked'))
+    allowed = (['readback', 'abort', 'report_bug'] if unknown_write
+               else ['resume', 'revise_case', 'report_bug', 'abort'])
+    failures = [{'id':assertion.get('id'), 'status':assertion.get('status'),
+                 'expected':assertion.get('expected'), 'actual':assertion.get('actual'),
+                 'failure':assertion.get('failure')}
+                for assertion in case_result.get('assertions', []) if assertion.get('status') != 'passed']
+    evidence = [item.get('saved') if isinstance(item, dict) else item
+                for item in case_result.get('evidence', [])]
+    return {'type':'ExceptionPack', 'case_id':case_result.get('id'),
+            'state':case_result.get('completed'), 'reason':reason,
+            'classification':pause.get('classification'), 'unknown_write':unknown_write,
+            'expected_vs_actual':failures[-5:],
+            'request_ids':[item.get('request_id') for item in
+                           (case_result.get('readback') or {}).get('requests', []) if item.get('request_id')][-8:],
+            'evidence':[item for item in evidence if item][-5:],
+            'checkpoint':checkpoint, 'allowed_actions':allowed}
+
+
 def validate_tool_args(tools, name, args):
     """服务端校验顶层参数，不依赖客户端是否执行 additionalProperties。"""
     if not isinstance(args, dict):
@@ -151,7 +179,9 @@ def validate_tool_args(tools, name, args):
         unknown = [key for key in args if key not in properties]
         if unknown:
             available = '、'.join(properties)
-            raise ValueError(f'{name} 不支持参数 {", ".join(unknown)}，可用参数为 {available}')
+            hint = ('；readback/no_readback_reason 属于 cases[i]，不是 run_suite 顶层参数'
+                    if name == 'run_suite' and set(unknown) & {'readback', 'no_readback_reason'} else '')
+            raise ValueError(f'{name} 不支持参数 {", ".join(unknown)}，可用参数为 {available}{hint}')
     missing = [key for key in schema.get('required', []) if key not in args]
     if missing:
         raise ValueError(f'{name} 缺少参数 {", ".join(missing)}')
@@ -181,6 +211,8 @@ class Server:
         self.flow_count = 0
         self.suite_count = self.suite_cases = self.suite_completed = 0
         self.suite_checkpoints = {}
+        self.replaying_suite = False
+        self.allow_small_suites = False
         self.policy = Policy('strict') if workspace else policy or Policy()
         self.ledger = DataLedger(site)
         self.audit = WriteAudit()
@@ -287,6 +319,7 @@ class Server:
         rows = list(unique.values())
         rows.sort(key=lambda row: (row['_match'], row['created_at']), reverse=True)
         for row in rows:
+            row['matched'] = row['_match']
             row.pop('_match', None)
         return rows[:limit]
 
@@ -566,7 +599,8 @@ class Server:
                 self.quality.images['semantic'] += 1
             return data
         if name == 'run_suite':
-            from .flow import prepare_suite, run_flow, prepare_flow
+            from .plan_compiler import actions_are_read_only, compile_suite
+            from .flow import run_flow, prepare_flow
             from .executor import execute_until
             timeout = args.get('timeout_seconds', BATCH_TIMEOUT)
             if type(timeout) is not int or not 1 <= timeout <= 150:
@@ -579,7 +613,7 @@ class Server:
                 raise ValueError('on_pause 支持 stop 或 continue')
             resume_from = args.get('checkpoint')
             if resume_from:
-                saved = self.suite_checkpoints.pop(resume_from, None)
+                saved = self.suite_checkpoints.get(resume_from)
                 if not saved:
                     raise ValueError('checkpoint 不存在或已使用；先核对已完成结果，勿重放写操作')
                 prepared = saved['remaining']
@@ -593,6 +627,9 @@ class Server:
                     paused_case = saved.get('paused_case')
                     if not paused_case:
                         raise ValueError('checkpoint 没有可续跑的暂停用例')
+                    allowed = saved.get('allowed_actions') or []
+                    if 'revise_case' not in allowed and not actions_are_read_only(resume_actions):
+                        raise ValueError('该检查点处于未知写结果，只允许只读回查；不能通过 resume_actions 写操作')
                     stages = [{'name': '续跑', 'actions': resume_actions}]
                     steps = prepare_flow(stages, allow_writes)
                     prepared = [{'id': f"{paused_case['id']}-continued",
@@ -603,7 +640,10 @@ class Server:
             else:
                 if 'cases' not in args:
                     raise ValueError('run_suite 需要 cases，或暂停后传 checkpoint 继续剩余用例')
-                prepared = prepare_suite(args['cases'], allow_writes)
+                prepared = compile_suite(args['cases'], allow_writes,
+                                         strict=not self.replaying_suite, allow_small=self.allow_small_suites)
+            if resume_from:
+                self.suite_checkpoints.pop(resume_from, None)
             if self.page_lock.locked():
                 raise ToolFailure('页面正在执行其他动作，套件尚未开始')
             async with self.page_lock:
@@ -651,8 +691,11 @@ class Server:
                             step = rows[-1].get('completed', result.get('completed', 0)) if rows else result.get('completed', 0)
                             auto_rows = await asyncio.wait_for(
                                 _auto_readbacks(eng, mark, case['readback'], stage, step,
-                                                wait=min(1.2, remaining)), remaining)
+                                                wait=min(READBACK_WAIT, remaining)), remaining)
                             result.setdefault('assertions', []).extend(auto_rows)
+                            stages = result.get('stages') or []
+                            if stages:
+                                stages[-1].setdefault('assertions', []).extend(auto_rows)
                             self.quality.assertion_result(auto_rows)
                             if result['status'] == 'completed' and any(row['status'] != 'passed' for row in auto_rows):
                                 reason = 'readback_failed'
@@ -680,10 +723,13 @@ class Server:
                 checkpoint = None
                 if paused and paused_at is not None:
                     checkpoint = uuid4().hex[:16]
+                    paused_case_result = next((item for item in case_results if item['status'] != 'completed'), None)
+                    allowed_actions = (_exception_pack(paused_case_result, checkpoint) or {}).get('allowed_actions', [])
                     self.suite_checkpoints[checkpoint] = {
                         'remaining': prepared[paused_at + 1:], 'allow_writes': allow_writes,
                         'on_pause': on_pause, 'case_id': case_id,
                         'paused_case': prepared[paused_at], 'pause': first_pause,
+                        'allowed_actions': allowed_actions,
                     }
                     while len(self.suite_checkpoints) > 16:
                         self.suite_checkpoints.pop(next(iter(self.suite_checkpoints)))
@@ -705,6 +751,8 @@ class Server:
                                                     if assertion.get('status') == 'not_evaluated'),
                     'assertions_blocked': sum(1 for item in case_results for assertion in item.get('assertions', [])
                                               if assertion.get('status') == 'blocked'),
+                    'probe_cases': sum(bool(case.get('probe')) for case in prepared),
+                    'readback_waived': sum(bool(case.get('no_readback_reason')) for case in prepared),
                     'cases': case_results, 'pause': first_pause if paused else None,
                     'checkpoint': checkpoint,
                     'checkpoint_cases': len(prepared) - paused_at - 1 if checkpoint else 0,
@@ -712,6 +760,11 @@ class Server:
                     'evidence': [item for case_result in case_results for item in case_result.get('evidence', [])
                                  if isinstance(item, dict)],
                 }
+                if paused:
+                    paused_case_result = next((item for item in case_results if item['status'] != 'completed'), None)
+                    exception = _exception_pack(paused_case_result, checkpoint)
+                    if exception:
+                        result['exception'] = exception
                 if not paused and args.get('save', True):
                     saved_name = _save_replayable_suite(
                         self.workspace, prepared, self.acceptance.origin if self.acceptance else None,
@@ -743,7 +796,11 @@ class Server:
                 nested['allow_writes'] = args['allow_writes']
             if case_id:
                 nested['case_id'] = case_id
-            replayed = json.loads(await self._dispatch('run_suite', nested))
+            self.replaying_suite = True
+            try:
+                replayed = json.loads(await self._dispatch('run_suite', nested))
+            finally:
+                self.replaying_suite = False
             replayed['replayed_from'] = rel.as_posix()
             return json.dumps(replayed, ensure_ascii=False)
         if name in ('execute_until','run_flow'):
