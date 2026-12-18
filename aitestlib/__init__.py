@@ -2,4 +2,4 @@
 
 P1：attach / act / dump / run + 请求证据 + 断言
 """
-__version__ = "0.2.0"
+__version__ = "0.3.0"

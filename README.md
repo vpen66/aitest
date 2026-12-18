@@ -34,12 +34,12 @@ aitest live --help
 
 Windows PowerShell 可用 `py -m venv .venv` 创建环境，再用 `.\.venv\Scripts\Activate.ps1` 激活。已有源码目录时从创建环境或安装这一步开始。`doctor --offline` 的 `tools` 应包含 `live_state`、`execute_until`、`field_validation` 和 `regression_check`。
 
-### 安装 v0.2.0 发行版
+### 安装 v0.3.0 发行版
 
-只需 v0.2.0 功能时，可使用 [uv](https://docs.astral.sh/uv/getting-started/installation/) 安装对应的 wheel。该发行包不含上面的实时工具。
+使用 v0.3.0 发行版时，可使用 [uv](https://docs.astral.sh/uv/getting-started/installation/) 安装对应的 wheel。该发行包不含上面的实时工具。
 
 ```bash
-uv tool install https://github.com/vpen66/aitest/releases/download/v0.2.0/aitest-0.2.0-py3-none-any.whl
+uv tool install https://github.com/vpen66/aitest/releases/download/v0.3.0/aitest-0.3.0-py3-none-any.whl
 aitest --version
 aitest doctor --offline
 ```
@@ -59,7 +59,7 @@ aitest dump --match example.com
 ### 让 AI 客户端使用
 
 1. 在客户端添加本地 stdio MCP 服务，命令使用 `aitest` 的绝对路径，参数为 `mcp-serve`。macOS/Linux 使用 `command -v aitest` 查看路径，Windows 使用 `where.exe aitest`。
-2. 源码版按 [Agent Skill 安装说明](#作为-agent-skill-使用) 链接同一份 `SKILL.md` 和 `references/`。v0.2.0 用户可下载[对应的 Skill 压缩包](https://github.com/vpen66/aitest/releases/download/v0.2.0/aitest-skill-v0.2.0.zip)。首次安装前 `doctor` 显示 `skill_status: missing` 属于正常情况。
+2. 源码版按 [Agent Skill 安装说明](#作为-agent-skill-使用) 链接同一份 `SKILL.md` 和 `references/`。v0.3.0 用户可下载[对应的 Skill 压缩包](https://github.com/vpen66/aitest/releases/download/v0.3.0/aitest-skill-v0.3.0.zip)。首次安装前 `doctor` 显示 `skill_status: missing` 属于正常情况。
 3. 重新加载客户端，直接告诉 AI 测试地址和测试范围。默认使用黑盒，首次运行自动准备工作区。只使用 CLI 时可以跳过客户端配置。
 
 MCP 黑盒报告默认写入当前项目的 `.aitest/blackbox/`。优先级为 `--blackbox-root`、`AITEST_PROJECT`、显式工作目录、DSH 当前 `DSH_SESSION_ID` 的精确项目记录，最后才是最近 DSH 会话的兼容回退。普通 CLI 使用当前工作目录。`metrics.workspace`／`quality_report.workspace` 返回 `root`、`source`、`session_file`、`ambiguous` 和 `warning`；多个项目近期同时活跃而无法唯一判断时不会静默选择另一项目，会回退并给出 warning，此时应显式设置 `AITEST_PROJECT`。
